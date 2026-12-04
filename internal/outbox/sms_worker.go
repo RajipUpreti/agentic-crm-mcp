@@ -1,0 +1,265 @@
+package outbox
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+
+	"github.com/mandala-crm/mandala/internal/db"
+	"github.com/mandala-crm/mandala/internal/db/sqlc"
+	"github.com/mandala-crm/mandala/internal/sms"
+)
+
+// SendSMSArgs carries only record IDs and version key into River (never raw SMS bodies or client notes).
+type SendSMSArgs struct {
+	FirmID       uuid.UUID `json:"firm_id"`
+	MessageID    uuid.UUID `json:"message_id"`
+	ApprovalID   uuid.UUID `json:"approval_id"`
+	DraftVersion int32     `json:"draft_version"`
+}
+
+func (SendSMSArgs) Kind() string { return "sms_send" }
+
+// SendSMSWorker dispatches approved SMS messages and records operational receipts.
+type SendSMSWorker struct {
+	river.WorkerDefaults[SendSMSArgs]
+	pool    *pgxpool.Pool
+	queries *sqlc.Queries
+	sender  sms.Sender
+	logger  *slog.Logger
+}
+
+// NewSendSMSWorker constructs a SendSMSWorker.
+func NewSendSMSWorker(pool *pgxpool.Pool, sender sms.Sender, logger *slog.Logger) *SendSMSWorker {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &SendSMSWorker{
+		pool:    pool,
+		queries: sqlc.New(),
+		sender:  sender,
+		logger:  logger,
+	}
+}
+
+type preparedDispatch struct {
+	skip     bool
+	outbound sms.OutboundSMS
+}
+
+func (w *SendSMSWorker) Work(ctx context.Context, job *river.Job[SendSMSArgs]) error {
+	args := job.Args
+	versionKey := fmt.Sprintf("v%d", args.DraftVersion)
+
+	prep, err := db.RunInTxWithResult(ctx, w.pool, args.FirmID, func(ctx context.Context, tx pgx.Tx) (preparedDispatch, error) {
+		msg, err := w.queries.GetMessageByID(ctx, tx, args.MessageID)
+		if err != nil {
+			return preparedDispatch{}, fmt.Errorf("load message: %w", err)
+		}
+		if msg.State == sms.StateSent || msg.State == sms.StateDelivered {
+			return preparedDispatch{skip: true}, nil
+		}
+
+		approval, err := w.queries.GetApprovalByID(ctx, tx, args.ApprovalID)
+		if err != nil {
+			return preparedDispatch{}, fmt.Errorf("load approval: %w", err)
+		}
+
+		if err := verifyBoundApproval(msg, approval, args.DraftVersion); err != nil {
+			_, _ = w.queries.InsertAuditReceipt(ctx, tx, sqlc.InsertAuditReceiptParams{
+				FirmID:     args.FirmID,
+				Actor:      "system:outbox_worker",
+				EntityType: "message",
+				RecordID:   msg.ID,
+				Action:     "sms_dispatch_blocked",
+				VersionKey: pgtype.Text{String: versionKey, Valid: true},
+				Metadata:   mustJSON(map[string]any{"reason": err.Error()}),
+			})
+			return preparedDispatch{skip: true}, nil
+		}
+
+		if msg.State == "approved" {
+			if _, err := w.queries.MarkMessageQueued(ctx, tx, sqlc.MarkMessageQueuedParams{
+				ID:           msg.ID,
+				DraftVersion: args.DraftVersion,
+			}); err != nil {
+				return preparedDispatch{}, fmt.Errorf("mark message queued: %w", err)
+			}
+		}
+
+		return preparedDispatch{
+			outbound: sms.OutboundSMS{
+				FirmID:         args.FirmID,
+				MessageID:      msg.ID,
+				DraftVersion:   msg.DraftVersion,
+				RecipientName:  msg.RecipientName,
+				RecipientPhone: msg.RecipientAddress,
+				Body:           msg.Body,
+				IdempotencyKey: fmt.Sprintf("%s-v%d", msg.ID.String(), msg.DraftVersion),
+			},
+		}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if prep.skip {
+		return nil
+	}
+
+	res, sendErr := w.sender.Send(ctx, prep.outbound)
+	if sendErr != nil && res.State == "" {
+		res.State = sms.StateUnknown
+		res.ErrorCode = "sender_error"
+	}
+
+	// Never log raw SMS body or phone number; log only record IDs and version keys.
+	w.logger.Info("sms dispatch attempted",
+		"firm_id", args.FirmID,
+		"message_id", args.MessageID,
+		"approval_id", args.ApprovalID,
+		"version_key", versionKey,
+		"provider", w.sender.Name(),
+		"state", res.State,
+		"provider_message_id", res.ProviderMessageID,
+	)
+
+	return db.RunInTx(ctx, w.pool, args.FirmID, func(ctx context.Context, tx pgx.Tx) error {
+		var provID pgtype.Text
+		if res.ProviderMessageID != "" {
+			provID = pgtype.Text{String: res.ProviderMessageID, Valid: true}
+		}
+		if _, err := w.queries.MarkMessageDispatchResult(ctx, tx, sqlc.MarkMessageDispatchResultParams{
+			ID:                args.MessageID,
+			State:             res.State,
+			ProviderMessageID: provID,
+		}); err != nil {
+			return fmt.Errorf("update message dispatch result: %w", err)
+		}
+
+		if res.State == sms.StateSent || res.State == sms.StateDelivered {
+			if _, err := w.queries.ConsumeApproval(ctx, tx, args.ApprovalID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("consume approval: %w", err)
+			}
+		}
+
+		_, err := w.queries.InsertAuditReceipt(ctx, tx, sqlc.InsertAuditReceiptParams{
+			FirmID:     args.FirmID,
+			Actor:      "system:outbox_worker",
+			EntityType: "message",
+			RecordID:   args.MessageID,
+			Action:     "sms_dispatch_" + res.State,
+			VersionKey: pgtype.Text{String: versionKey, Valid: true},
+			Metadata: mustJSON(map[string]any{
+				"provider":            w.sender.Name(),
+				"provider_message_id": res.ProviderMessageID,
+				"error_code":          res.ErrorCode,
+			}),
+		})
+		return err
+	})
+}
+
+// ReconcileReceipt updates message delivery state from a provider callback or status poll.
+func ReconcileReceipt(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, providerMessageID, rawStatus, actor string) (sqlc.Message, error) {
+	queries := sqlc.New()
+	normalized := sms.NormalizeReceiptStatus(rawStatus)
+
+	return db.RunInTxWithResult(ctx, pool, firmID, func(ctx context.Context, tx pgx.Tx) (sqlc.Message, error) {
+		msg, err := queries.GetMessageByProviderID(ctx, tx, pgtype.Text{String: providerMessageID, Valid: true})
+		if err != nil {
+			return sqlc.Message{}, fmt.Errorf("lookup message by provider id: %w", err)
+		}
+
+		updated, err := queries.MarkMessageDispatchResult(ctx, tx, sqlc.MarkMessageDispatchResultParams{
+			ID:                msg.ID,
+			State:             normalized,
+			ProviderMessageID: pgtype.Text{String: providerMessageID, Valid: true},
+		})
+		if err != nil {
+			return sqlc.Message{}, fmt.Errorf("update message state from receipt: %w", err)
+		}
+
+		if _, err := queries.InsertAuditReceipt(ctx, tx, sqlc.InsertAuditReceiptParams{
+			FirmID:     firmID,
+			Actor:      actor,
+			EntityType: "message",
+			RecordID:   msg.ID,
+			Action:     "sms_receipt_" + normalized,
+			VersionKey: pgtype.Text{String: fmt.Sprintf("v%d", msg.DraftVersion), Valid: true},
+			Metadata: mustJSON(map[string]any{
+				"provider_message_id": providerMessageID,
+				"raw_status":          rawStatus,
+			}),
+		}); err != nil {
+			return sqlc.Message{}, err
+		}
+		return updated, nil
+	})
+}
+
+// ReconcileUnknownMessages polls the SMS sender for any messages stuck in state='unknown'.
+func ReconcileUnknownMessages(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, sender sms.Sender, actor string) (int, error) {
+	queries := sqlc.New()
+	var msgs []sqlc.Message
+	if err := db.RunInReadOnlyTx(ctx, pool, firmID, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		msgs, err = queries.ListUnknownMessages(ctx, tx, 50)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+
+	resolved := 0
+	for _, msg := range msgs {
+		if !msg.ProviderMessageID.Valid || msg.ProviderMessageID.String == "" {
+			continue
+		}
+		status, qErr := sender.QueryStatus(ctx, msg.ProviderMessageID.String)
+		if qErr != nil || status == sms.StateUnknown {
+			continue
+		}
+		if _, err := ReconcileReceipt(ctx, pool, firmID, msg.ProviderMessageID.String, status, actor); err != nil {
+			return resolved, err
+		}
+		resolved++
+	}
+	return resolved, nil
+}
+
+func verifyBoundApproval(msg sqlc.Message, approval sqlc.Approval, expectedVersion int32) error {
+	if approval.State != "approved" {
+		return fmt.Errorf("approval state is %q, expected approved", approval.State)
+	}
+	if approval.MessageID != msg.ID {
+		return errors.New("approval message_id mismatch")
+	}
+	if msg.DraftVersion != expectedVersion || approval.BoundVersion != msg.DraftVersion {
+		return fmt.Errorf("draft version mismatch: msg=%d approval=%d job=%d", msg.DraftVersion, approval.BoundVersion, expectedVersion)
+	}
+	if approval.BoundChannel != msg.Channel || msg.Channel != "sms" {
+		return errors.New("channel binding mismatch")
+	}
+	if approval.BoundRecipientName != msg.RecipientName || approval.BoundRecipientAddress != msg.RecipientAddress {
+		return errors.New("recipient binding mismatch")
+	}
+	sum := sha256.Sum256([]byte(msg.Body))
+	if hex.EncodeToString(sum[:]) != approval.BoundBodySha256 || msg.Body != approval.BoundBody {
+		return errors.New("message body hash mismatch")
+	}
+	return nil
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}

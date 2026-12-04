@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mandala}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres_dev_only}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./db/init/01-roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-mandala}"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  app:
+    build:
+      context: .
+      target: dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://mandala_app:mandala_app_dev@postgres:5432/mandala?sslmode=disable}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgres://mandala_admin:mandala_admin_dev@postgres:5432/mandala?sslmode=disable}
+      MANDALA_DEV_MODE: ${MANDALA_DEV_MODE:-true}
+      SMS_PROVIDER: ${SMS_PROVIDER:-harness}
+      PORT: ${PORT:-8080}
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    volumes:
+      - .:/app
+      - gomod:/go/pkg/mod
+    working_dir: /app
+    command: ["go", "run", "./cmd/mandala", "serve"]
+
+volumes:
+  pgdata:
+  gomod:

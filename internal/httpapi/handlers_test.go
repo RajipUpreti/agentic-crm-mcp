@@ -1,0 +1,56 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestSwaggerEndpoints(t *testing.T) {
+	mux := NewMux(nil, nil, nil, nil, nil)
+
+	// 1. /openapi.json returns valid OpenAPI 3.0.3 JSON containing all Phase 1 paths.
+	specReq := httptest.NewRequest(http.MethodGet, "/openapi.json", nil)
+	specRec := httptest.NewRecorder()
+	mux.ServeHTTP(specRec, specReq)
+	if specRec.Code != http.StatusOK {
+		t.Fatalf("GET /openapi.json status = %d, want 200", specRec.Code)
+	}
+
+	var doc struct {
+		OpenAPI string         `json:"openapi"`
+		Paths   map[string]any `json:"paths"`
+	}
+	if err := json.Unmarshal(specRec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("unmarshal openapi.json: %v", err)
+	}
+	if doc.OpenAPI != "3.0.3" {
+		t.Fatalf("openapi version = %q, want 3.0.3", doc.OpenAPI)
+	}
+	for _, path := range []string{"/", "/mcp", "/api/approvals/{id}/approve", "/webhooks/sms/receipt", "/api/sms/reconcile-unknown"} {
+		if _, ok := doc.Paths[path]; !ok {
+			t.Fatalf("missing path %q in openapi.json", path)
+		}
+	}
+
+	// 2. /docs serves Swagger UI HTML referencing /openapi.json.
+	docsReq := httptest.NewRequest(http.MethodGet, "/docs", nil)
+	docsRec := httptest.NewRecorder()
+	mux.ServeHTTP(docsRec, docsReq)
+	if docsRec.Code != http.StatusOK {
+		t.Fatalf("GET /docs status = %d, want 200", docsRec.Code)
+	}
+	if !strings.Contains(docsRec.Body.String(), "/openapi.json") {
+		t.Fatal("/docs HTML missing /openapi.json reference")
+	}
+
+	// 3. /swagger redirects to /docs.
+	swReq := httptest.NewRequest(http.MethodGet, "/swagger", nil)
+	swRec := httptest.NewRecorder()
+	mux.ServeHTTP(swRec, swReq)
+	if swRec.Code != http.StatusMovedPermanently || swRec.Header().Get("Location") != "/docs" {
+		t.Fatalf("GET /swagger = (%d, %q), want (301, /docs)", swRec.Code, swRec.Header().Get("Location"))
+	}
+}

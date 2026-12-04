@@ -1,0 +1,307 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Mandala CRM API (Phase 1)",
+    "version": "0.1.0",
+    "description": "Mandala CRM HTTP & Streamable MCP API.\n\n### Phase 1 Synthetic Dev Bearer Tokens (`MANDALA_DEV_MODE=true`)\nClick **Authorize** and paste one of:\n- `dev-legal-staff-token` — Mandala Legal ordinary staff (`CanViewRestricted=false`)\n- `dev-legal-lawyer-token` — Mandala Legal supervising lawyer (`role=lawyer`, `CanViewRestricted=true`, can approve)\n- `dev-consult-staff-token` — Mandala Consultancy ordinary staff\n\n### Seeded Synthetic UUIDs (`go run ./cmd/mandala seed`)\n- Open Task (`MND-TSK-L001`): `01930000-0003-7000-8000-000000000001`\n- Open Matter (`LEG-2026-001`): `01930000-0002-7000-8000-000000000001`\n- Restricted Matter (`LEG-2026-SEC`): `01930000-0002-7000-8000-000000000002`\n- Shared-Number Contact (`Bina Gurung`): `01930000-0001-7000-8000-000000000002`"
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Current host"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "Token"
+      }
+    },
+    "schemas": {
+      "ApproveResponse": {
+        "type": "object",
+        "properties": {
+          "approval_id": { "type": "string", "format": "uuid" },
+          "message_id": { "type": "string", "format": "uuid" },
+          "bound_version": { "type": "integer", "format": "int32" },
+          "river_job_id": { "type": "integer", "format": "int64" },
+          "state": { "type": "string", "example": "approved" }
+        }
+      },
+      "SMSReceiptRequest": {
+        "type": "object",
+        "required": ["provider_message_id", "status"],
+        "properties": {
+          "provider_message_id": { "type": "string", "example": "harness-01930000-0000-7000-8000-000000000001-v1" },
+          "status": { "type": "string", "enum": ["sent", "delivered", "failed", "undelivered", "unknown"], "example": "delivered" }
+        }
+      },
+      "SMSReceiptResponse": {
+        "type": "object",
+        "properties": {
+          "message_id": { "type": "string", "format": "uuid" },
+          "provider_message_id": { "type": "string" },
+          "state": { "type": "string" }
+        }
+      },
+      "ReconcileUnknownResponse": {
+        "type": "object",
+        "properties": {
+          "resolved_count": { "type": "integer" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Root greeting",
+        "responses": {
+          "200": {
+            "description": "Plain text greeting",
+            "content": {
+              "text/plain": {
+                "schema": { "type": "string", "example": "welcome to CRM api" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/approvals/{id}/approve": {
+      "post": {
+        "tags": ["Approvals"],
+        "summary": "Approve a pending bound draft and enqueue River SMS job",
+        "description": "Requires a principal with role `lawyer` or `admin` (e.g. `dev-legal-lawyer-token`). Atomically marks the bound approval `approved`, transitions the message to `approved` at the exact `bound_version`, and inserts a `SendSMSArgs` River job inside the same `pgx.Tx`.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Approval UUID returned by MCP `submit_for_approval`",
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approval granted and outbox job enqueued",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApproveResponse" }
+              }
+            }
+          },
+          "401": { "description": "Unauthorized" },
+          "403": { "description": "Forbidden (approver role required)" },
+          "409": { "description": "Approval not found or no longer pending (e.g. invalidated by draft edit)" }
+        }
+      }
+    },
+    "/webhooks/sms/receipt": {
+      "post": {
+        "tags": ["SMS"],
+        "summary": "Reconcile an SMS provider delivery receipt",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SMSReceiptRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Message state reconciled",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SMSReceiptResponse" }
+              }
+            }
+          },
+          "400": { "description": "Invalid request payload" },
+          "401": { "description": "Unauthorized" },
+          "404": { "description": "Message not found for provider_message_id" }
+        }
+      }
+    },
+    "/api/sms/reconcile-unknown": {
+      "post": {
+        "tags": ["SMS"],
+        "summary": "Poll SMS provider to reconcile messages stuck in state='unknown'",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Reconciliation run summary",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReconcileUnknownResponse" }
+              }
+            }
+          },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "tags": ["MCP"],
+        "summary": "Streamable HTTP MCP JSON-RPC endpoint",
+        "description": "Official `modelcontextprotocol/go-sdk v1.9.0` Streamable HTTP endpoint.\n\n1. Send `initialize` with header `Accept: application/json, text/event-stream` and copy the returned `Mcp-Session-Id` response header.\n2. Send `notifications/initialized` and `tools/list` / `tools/call` (`list_queue`, `record_call_outcome`, `prepare_callback_draft`, `submit_for_approval`) with `Mcp-Session-Id`.",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "Accept",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string", "default": "application/json, text/event-stream" }
+          },
+          {
+            "name": "Mcp-Session-Id",
+            "in": "header",
+            "required": false,
+            "description": "Session ID returned by `initialize`",
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "type": "object" },
+              "examples": {
+                "initialize": {
+                  "summary": "1. Initialize MCP session",
+                  "value": {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                      "protocolVersion": "2025-03-26",
+                      "capabilities": {},
+                      "clientInfo": { "name": "swagger-ui", "version": "1.0.0" }
+                    }
+                  }
+                },
+                "tools_list": {
+                  "summary": "2. List MCP tools",
+                  "value": {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/list"
+                  }
+                },
+                "list_queue": {
+                  "summary": "3. Call list_queue",
+                  "value": {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                      "name": "list_queue",
+                      "arguments": { "statuses": ["open", "waiting"], "limit": 20 }
+                    }
+                  }
+                },
+                "record_call_outcome": {
+                  "summary": "4. Call record_call_outcome",
+                  "value": {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                      "name": "record_call_outcome",
+                      "arguments": {
+                        "task_id": "01930000-0003-7000-8000-000000000001",
+                        "direction": "outbound",
+                        "outcome": "no_answer",
+                        "next_status": "waiting",
+                        "next_action": "Send approved callback SMS",
+                        "waiting_on": "client"
+                      }
+                    }
+                  }
+                },
+                "prepare_callback_draft": {
+                  "summary": "5. Call prepare_callback_draft",
+                  "value": {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                      "name": "prepare_callback_draft",
+                      "arguments": {
+                        "matter_id": "01930000-0002-7000-8000-000000000001",
+                        "contact_id": "01930000-0001-7000-8000-000000000002",
+                        "task_id": "01930000-0003-7000-8000-000000000001",
+                        "channel": "sms",
+                        "body": "Hi Bina, Mandala Legal called regarding your file. Please call 02 8000 0000."
+                      }
+                    }
+                  }
+                },
+                "submit_for_approval": {
+                  "summary": "6. Call submit_for_approval",
+                  "value": {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {
+                      "name": "submit_for_approval",
+                      "arguments": {
+                        "message_id": "00000000-0000-0000-0000-000000000000",
+                        "draft_version": 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "JSON-RPC / SSE MCP response" },
+          "401": { "description": "Unauthorized" }
+        }
+      },
+      "get": {
+        "tags": ["MCP"],
+        "summary": "Open MCP SSE notification stream",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "Mcp-Session-Id",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "SSE stream" },
+          "401": { "description": "Unauthorized" }
+        }
+      },
+      "delete": {
+        "tags": ["MCP"],
+        "summary": "Terminate MCP session",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "Mcp-Session-Id",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Session terminated" },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    }
+  }
+}
