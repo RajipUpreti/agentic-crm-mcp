@@ -1,6 +1,9 @@
 version: "2"
 sql:
-  - schema: "db/migrations/00001_core_schema.sql"
+  - schema:
+      - "db/migrations/00001_core_schema.sql"
+      - "db/migrations/00003_contacts.sql"
+      - "db/migrations/00004_client_checkins.sql"
     queries: "db/queries"
     engine: "postgresql"
     gen:

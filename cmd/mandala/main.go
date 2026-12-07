@@ -140,6 +140,17 @@ func runServe(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	metrics := obs.NewMetrics(pool)
+	otelShutdown, tracer, err := obs.InitTelemetry(ctx, obs.TelemetryConfigFromEnv())
+	if err != nil {
+		return fmt.Errorf("init telemetry: %w", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if sErr := otelShutdown(shutdownCtx); sErr != nil {
+			logger.Warn("telemetry shutdown failed", "error", sErr)
+		}
+	}()
 
 	workers := river.NewWorkers()
 	river.AddWorker(workers, outbox.NewSendSMSWorkerWithMetrics(pool, smsSender, logger, metrics))
@@ -168,9 +179,13 @@ func runServe(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	mcpHandler := mcpserver.NewHTTPHandlerWithObs(pool, tokenStore, &mcp.StreamableHTTPOptions{
-		Logger: logger,
+		Logger:    logger,
+		Stateless: true,
 	}, metrics, logger)
-	handler := httpapi.NewMux(pool, tokenStore, riverClient, smsSender, mcpHandler, httpapi.WithObservability(metrics, logger))
+	handler := httpapi.NewMux(pool, tokenStore, riverClient, smsSender, mcpHandler,
+		httpapi.WithObservability(metrics, logger),
+		httpapi.WithTracer(tracer),
+	)
 
 	srv := &http.Server{
 		Addr:              ":" + port,

@@ -15,6 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mandala-crm/mandala/internal/db"
 	"github.com/mandala-crm/mandala/internal/db/sqlc"
@@ -69,6 +73,16 @@ type preparedDispatch struct {
 func (w *SendSMSWorker) Work(ctx context.Context, job *river.Job[SendSMSArgs]) error {
 	args := job.Args
 	versionKey := fmt.Sprintf("v%d", args.DraftVersion)
+	ctx, span := otel.Tracer("mandala-crm").Start(ctx, "sms.dispatch",
+		trace.WithAttributes(
+			attribute.String("firm_id", args.FirmID.String()),
+			attribute.String("message_id", args.MessageID.String()),
+			attribute.String("approval_id", args.ApprovalID.String()),
+			attribute.Int64("river_job_id", job.ID),
+			attribute.String("provider", w.sender.Name()),
+		),
+	)
+	defer span.End()
 
 	prep, err := db.RunInTxWithResult(ctx, w.pool, args.FirmID, func(ctx context.Context, tx pgx.Tx) (preparedDispatch, error) {
 		msg, err := w.queries.GetMessageByID(ctx, tx, args.MessageID)
@@ -119,6 +133,8 @@ func (w *SendSMSWorker) Work(ctx context.Context, job *river.Job[SendSMSArgs]) e
 		}, nil
 	})
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "sms dispatch preparation failed")
 		attrs := []any{
 			"firm_id", args.FirmID.String(),
 			"message_id", args.MessageID.String(),
@@ -141,6 +157,7 @@ func (w *SendSMSWorker) Work(ctx context.Context, job *river.Job[SendSMSArgs]) e
 		res.State = sms.StateUnknown
 		res.ErrorCode = "sender_error"
 	}
+	span.SetAttributes(attribute.String("state", res.State))
 
 	if w.metrics != nil {
 		w.metrics.SMSDispatchesTotal.WithLabelValues(w.sender.Name(), res.State).Inc()
@@ -206,6 +223,14 @@ func ReconcileReceiptWithObs(ctx context.Context, pool *pgxpool.Pool, firmID uui
 	queries := sqlc.New()
 	normalized := sms.NormalizeReceiptStatus(rawStatus)
 	log := obs.LoggerFromContext(ctx, logger)
+	ctx, span := otel.Tracer("mandala-crm").Start(ctx, "sms.receipt.reconcile",
+		trace.WithAttributes(
+			attribute.String("firm_id", firmID.String()),
+			attribute.String("provider_message_id", providerMessageID),
+			attribute.String("state", normalized),
+		),
+	)
+	defer span.End()
 
 	msg, err := db.RunInTxWithResult(ctx, pool, firmID, func(ctx context.Context, tx pgx.Tx) (sqlc.Message, error) {
 		msg, err := queries.GetMessageByProviderID(ctx, tx, pgtype.Text{String: providerMessageID, Valid: true})
@@ -239,6 +264,8 @@ func ReconcileReceiptWithObs(ctx context.Context, pool *pgxpool.Pool, firmID uui
 		return updated, nil
 	})
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "sms receipt reconciliation failed")
 		attrs := []any{
 			"firm_id", firmID.String(),
 			"provider_message_id", providerMessageID,
@@ -252,6 +279,7 @@ func ReconcileReceiptWithObs(ctx context.Context, pool *pgxpool.Pool, firmID uui
 	if metrics != nil {
 		metrics.SMSReceiptsTotal.WithLabelValues(rawStatus, normalized).Inc()
 	}
+	span.SetAttributes(attribute.String("message_id", msg.ID.String()))
 	log.Info("sms receipt reconciled",
 		"firm_id", firmID.String(),
 		"message_id", msg.ID.String(),
@@ -270,6 +298,10 @@ func ReconcileUnknownMessages(ctx context.Context, pool *pgxpool.Pool, firmID uu
 func ReconcileUnknownMessagesWithObs(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, sender sms.Sender, actor string, metrics *obs.Metrics, logger *slog.Logger) (int, error) {
 	queries := sqlc.New()
 	log := obs.LoggerFromContext(ctx, logger)
+	ctx, span := otel.Tracer("mandala-crm").Start(ctx, "sms.unknown.reconcile",
+		trace.WithAttributes(attribute.String("firm_id", firmID.String())),
+	)
+	defer span.End()
 	var msgs []sqlc.Message
 	if err := db.RunInReadOnlyTx(ctx, pool, firmID, func(ctx context.Context, tx pgx.Tx) error {
 		var err error

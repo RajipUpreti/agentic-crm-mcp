@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mandala-crm/mandala/internal/auth"
 	"github.com/mandala-crm/mandala/internal/db"
@@ -30,6 +31,7 @@ type muxConfig struct {
 	smsQueue string
 	metrics  *obs.Metrics
 	logger   *slog.Logger
+	tracer   trace.Tracer
 }
 
 // WithSMSQueue overrides the River queue used when enqueuing outbound SMS jobs.
@@ -77,9 +79,12 @@ func NewMux(
 	mux.Handle("POST /webhooks/sms/receipt", auth.Middleware(tokenStore, smsReceiptHandler(pool, cfg.metrics, cfg.logger)))
 	mux.Handle("POST /api/sms/reconcile-unknown", auth.Middleware(tokenStore, reconcileUnknownHandler(pool, smsSender, cfg.metrics, cfg.logger)))
 	mux.Handle("POST /api/contacts", auth.Middleware(tokenStore, createContactHandler(pool, cfg.logger)))
+	mux.Handle("POST /api/checkins", auth.Middleware(tokenStore, createCheckinHandler(pool, cfg.metrics, cfg.logger)))
+	mux.Handle("GET /api/checkins", auth.Middleware(tokenStore, listCheckinsHandler(pool, cfg.logger)))
+	mux.Handle("POST /api/checkins/{id}/state", auth.Middleware(tokenStore, transitionCheckinStateHandler(pool, cfg.metrics, cfg.logger)))
 	registerSwaggerRoutes(mux)
 
-	return observabilityMiddleware(cfg.metrics, cfg.logger, mux)
+	return observabilityMiddleware(cfg.metrics, cfg.logger, cfg.tracer, mux)
 }
 
 type approveResponse struct {

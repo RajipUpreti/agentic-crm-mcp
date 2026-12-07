@@ -86,6 +86,8 @@ type Metrics struct {
 	SMSDispatchDurationSeconds *prometheus.HistogramVec
 	SMSReceiptsTotal           *prometheus.CounterVec
 	SMSUnknownReconciledTotal  prometheus.Counter
+
+	CheckinsTotal *prometheus.CounterVec
 }
 
 // NewMetrics creates a Metrics instance with its own isolated Prometheus registry.
@@ -134,6 +136,10 @@ func NewMetrics(pool *pgxpool.Pool) *Metrics {
 			Name: "mandala_sms_unknown_reconciled_total",
 			Help: "Total unknown-state SMS messages reconciled with the provider.",
 		}),
+		CheckinsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mandala_checkins_total",
+			Help: "Total client check-in operations, partitioned by mode and outcome.",
+		}, []string{"mode", "outcome"}),
 	}
 
 	reg.MustRegister(
@@ -145,6 +151,7 @@ func NewMetrics(pool *pgxpool.Pool) *Metrics {
 		m.SMSDispatchDurationSeconds,
 		m.SMSReceiptsTotal,
 		m.SMSUnknownReconciledTotal,
+		m.CheckinsTotal,
 	)
 
 	if pool != nil {

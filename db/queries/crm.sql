@@ -203,3 +203,51 @@ INSERT INTO audit_receipts (
     $1, $2, $3, $4, $5, $6, $7
 )
 RETURNING *;
+
+
+-- name: CreateClientCheckin :one
+INSERT INTO client_checkins (
+    firm_id,
+    contact_id,
+    matter_id,
+    mode,
+    state,
+    office_name,
+    channel_label,
+    visitor_name,
+    appointment_ref,
+    notes
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+)
+RETURNING *;
+
+-- name: ListActiveClientCheckins :many
+SELECT *
+FROM client_checkins
+WHERE firm_id = $1
+  AND (sqlc.narg(mode)::text IS NULL OR mode = sqlc.narg(mode)::text)
+  AND (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
+ORDER BY checked_in_at DESC, id DESC
+LIMIT $2;
+
+-- name: TransitionClientCheckinState :one
+UPDATE client_checkins
+SET state = $3,
+    contact_id = COALESCE(sqlc.narg(contact_id)::uuid, contact_id),
+    called_at = CASE WHEN $3 = 'in_session' AND called_at IS NULL THEN now() ELSE called_at END,
+    completed_at = CASE WHEN $3 IN ('completed', 'cancelled') AND completed_at IS NULL THEN now() ELSE completed_at END,
+    updated_at = now()
+WHERE id = $1
+  AND firm_id = $2
+RETURNING *;
+
+-- name: FindContactsByPhoneOrEmail :many
+SELECT id
+FROM contacts
+WHERE firm_id = $1
+  AND (
+    (sqlc.narg(phone_e164)::text IS NOT NULL AND phone_e164 = sqlc.narg(phone_e164)::text)
+    OR (sqlc.narg(email)::text IS NOT NULL AND lower(email) = lower(sqlc.narg(email)::text))
+  )
+LIMIT 5;

@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: mandala-crm
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["app:8080"]
+    # Set bearer_token in production or use a dedicated scrape token:
+    # authorization:
+    #   credentials: "<bearer-token>"

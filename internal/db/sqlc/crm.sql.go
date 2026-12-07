@@ -160,6 +160,72 @@ func (q *Queries) CreateApproval(ctx context.Context, db DBTX, arg CreateApprova
 	return i, err
 }
 
+const createClientCheckin = `-- name: CreateClientCheckin :one
+INSERT INTO client_checkins (
+    firm_id,
+    contact_id,
+    matter_id,
+    mode,
+    state,
+    office_name,
+    channel_label,
+    visitor_name,
+    appointment_ref,
+    notes
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+)
+RETURNING id, firm_id, contact_id, matter_id, mode, state, office_name, channel_label, visitor_name, appointment_ref, notes, checked_in_at, called_at, completed_at, created_at, updated_at
+`
+
+type CreateClientCheckinParams struct {
+	FirmID         uuid.UUID   `json:"firm_id"`
+	ContactID      *uuid.UUID  `json:"contact_id"`
+	MatterID       *uuid.UUID  `json:"matter_id"`
+	Mode           string      `json:"mode"`
+	State          string      `json:"state"`
+	OfficeName     pgtype.Text `json:"office_name"`
+	ChannelLabel   pgtype.Text `json:"channel_label"`
+	VisitorName    string      `json:"visitor_name"`
+	AppointmentRef pgtype.Text `json:"appointment_ref"`
+	Notes          pgtype.Text `json:"notes"`
+}
+
+func (q *Queries) CreateClientCheckin(ctx context.Context, db DBTX, arg CreateClientCheckinParams) (ClientCheckin, error) {
+	row := db.QueryRow(ctx, createClientCheckin,
+		arg.FirmID,
+		arg.ContactID,
+		arg.MatterID,
+		arg.Mode,
+		arg.State,
+		arg.OfficeName,
+		arg.ChannelLabel,
+		arg.VisitorName,
+		arg.AppointmentRef,
+		arg.Notes,
+	)
+	var i ClientCheckin
+	err := row.Scan(
+		&i.ID,
+		&i.FirmID,
+		&i.ContactID,
+		&i.MatterID,
+		&i.Mode,
+		&i.State,
+		&i.OfficeName,
+		&i.ChannelLabel,
+		&i.VisitorName,
+		&i.AppointmentRef,
+		&i.Notes,
+		&i.CheckedInAt,
+		&i.CalledAt,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createMessageDraft = `-- name: CreateMessageDraft :one
 INSERT INTO messages (
     firm_id,
@@ -222,6 +288,43 @@ func (q *Queries) CreateMessageDraft(ctx context.Context, db DBTX, arg CreateMes
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const findContactsByPhoneOrEmail = `-- name: FindContactsByPhoneOrEmail :many
+SELECT id
+FROM contacts
+WHERE firm_id = $1
+  AND (
+    ($2::text IS NOT NULL AND phone_e164 = $2::text)
+    OR ($3::text IS NOT NULL AND lower(email) = lower($3::text))
+  )
+LIMIT 5
+`
+
+type FindContactsByPhoneOrEmailParams struct {
+	FirmID    uuid.UUID   `json:"firm_id"`
+	PhoneE164 pgtype.Text `json:"phone_e164"`
+	Email     pgtype.Text `json:"email"`
+}
+
+func (q *Queries) FindContactsByPhoneOrEmail(ctx context.Context, db DBTX, arg FindContactsByPhoneOrEmailParams) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, findContactsByPhoneOrEmail, arg.FirmID, arg.PhoneE164, arg.Email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getApprovalByID = `-- name: GetApprovalByID :one
@@ -532,6 +635,65 @@ func (q *Queries) InsertCallEvent(ctx context.Context, db DBTX, arg InsertCallEv
 	return i, err
 }
 
+const listActiveClientCheckins = `-- name: ListActiveClientCheckins :many
+SELECT id, firm_id, contact_id, matter_id, mode, state, office_name, channel_label, visitor_name, appointment_ref, notes, checked_in_at, called_at, completed_at, created_at, updated_at
+FROM client_checkins
+WHERE firm_id = $1
+  AND ($3::text IS NULL OR mode = $3::text)
+  AND ($4::text IS NULL OR state = $4::text)
+ORDER BY checked_in_at DESC, id DESC
+LIMIT $2
+`
+
+type ListActiveClientCheckinsParams struct {
+	FirmID uuid.UUID   `json:"firm_id"`
+	Limit  int32       `json:"limit"`
+	Mode   pgtype.Text `json:"mode"`
+	State  pgtype.Text `json:"state"`
+}
+
+func (q *Queries) ListActiveClientCheckins(ctx context.Context, db DBTX, arg ListActiveClientCheckinsParams) ([]ClientCheckin, error) {
+	rows, err := db.Query(ctx, listActiveClientCheckins,
+		arg.FirmID,
+		arg.Limit,
+		arg.Mode,
+		arg.State,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClientCheckin{}
+	for rows.Next() {
+		var i ClientCheckin
+		if err := rows.Scan(
+			&i.ID,
+			&i.FirmID,
+			&i.ContactID,
+			&i.MatterID,
+			&i.Mode,
+			&i.State,
+			&i.OfficeName,
+			&i.ChannelLabel,
+			&i.VisitorName,
+			&i.AppointmentRef,
+			&i.Notes,
+			&i.CheckedInAt,
+			&i.CalledAt,
+			&i.CompletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listQueueTasks = `-- name: ListQueueTasks :many
 SELECT
     t.id AS task_id,
@@ -822,6 +984,54 @@ func (q *Queries) MarkMessageQueued(ctx context.Context, db DBTX, arg MarkMessag
 		&i.State,
 		&i.ProviderMessageID,
 		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const transitionClientCheckinState = `-- name: TransitionClientCheckinState :one
+UPDATE client_checkins
+SET state = $3,
+    contact_id = COALESCE($4::uuid, contact_id),
+    called_at = CASE WHEN $3 = 'in_session' AND called_at IS NULL THEN now() ELSE called_at END,
+    completed_at = CASE WHEN $3 IN ('completed', 'cancelled') AND completed_at IS NULL THEN now() ELSE completed_at END,
+    updated_at = now()
+WHERE id = $1
+  AND firm_id = $2
+RETURNING id, firm_id, contact_id, matter_id, mode, state, office_name, channel_label, visitor_name, appointment_ref, notes, checked_in_at, called_at, completed_at, created_at, updated_at
+`
+
+type TransitionClientCheckinStateParams struct {
+	ID        uuid.UUID  `json:"id"`
+	FirmID    uuid.UUID  `json:"firm_id"`
+	State     string     `json:"state"`
+	ContactID *uuid.UUID `json:"contact_id"`
+}
+
+func (q *Queries) TransitionClientCheckinState(ctx context.Context, db DBTX, arg TransitionClientCheckinStateParams) (ClientCheckin, error) {
+	row := db.QueryRow(ctx, transitionClientCheckinState,
+		arg.ID,
+		arg.FirmID,
+		arg.State,
+		arg.ContactID,
+	)
+	var i ClientCheckin
+	err := row.Scan(
+		&i.ID,
+		&i.FirmID,
+		&i.ContactID,
+		&i.MatterID,
+		&i.Mode,
+		&i.State,
+		&i.OfficeName,
+		&i.ChannelLabel,
+		&i.VisitorName,
+		&i.AppointmentRef,
+		&i.Notes,
+		&i.CheckedInAt,
+		&i.CalledAt,
+		&i.CompletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

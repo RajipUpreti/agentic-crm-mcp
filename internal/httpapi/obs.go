@@ -8,7 +8,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
+	"github.com/mandala-crm/mandala/internal/auth"
 	"github.com/mandala-crm/mandala/internal/obs"
 )
 
@@ -17,6 +23,13 @@ func WithObservability(metrics *obs.Metrics, logger *slog.Logger) MuxOption {
 	return func(c *muxConfig) {
 		c.metrics = metrics
 		c.logger = logger
+	}
+}
+
+// WithTracer configures the OpenTelemetry tracer for the HTTP mux.
+func WithTracer(tracer trace.Tracer) MuxOption {
+	return func(c *muxConfig) {
+		c.tracer = tracer
 	}
 }
 
@@ -55,9 +68,12 @@ func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-func observabilityMiddleware(metrics *obs.Metrics, logger *slog.Logger, next http.Handler) http.Handler {
+func observabilityMiddleware(metrics *obs.Metrics, logger *slog.Logger, tracer trace.Tracer, next http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if tracer == nil {
+		tracer = otel.Tracer("mandala-crm")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -67,7 +83,17 @@ func observabilityMiddleware(metrics *obs.Metrics, logger *slog.Logger, next htt
 		}
 		w.Header().Set("X-Request-Id", reqID)
 
-		ctx := obs.WithRequestID(r.Context(), reqID)
+		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx = obs.WithRequestID(ctx, reqID)
+		ctx, span := tracer.Start(ctx, "http.request",
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(
+				attribute.String("http.method", r.Method),
+				attribute.String("request_id", reqID),
+			),
+		)
+		defer span.End()
+
 		sw := &statusResponseWriter{
 			ResponseWriter: w,
 			status:         http.StatusOK,
@@ -81,6 +107,17 @@ func observabilityMiddleware(metrics *obs.Metrics, logger *slog.Logger, next htt
 			route = "unmatched"
 		}
 		statusStr := strconv.Itoa(sw.status)
+
+		span.SetAttributes(
+			attribute.String("http.route", route),
+			attribute.Int("http.status_code", sw.status),
+		)
+		if p, ok := auth.FromContext(ctx); ok {
+			span.SetAttributes(attribute.String("firm_id", p.FirmID.String()))
+		}
+		if sw.status >= http.StatusInternalServerError {
+			span.SetStatus(codes.Error, http.StatusText(sw.status))
+		}
 
 		if metrics != nil {
 			metrics.HTTPRequestsTotal.WithLabelValues(r.Method, route, statusStr).Inc()

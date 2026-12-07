@@ -17,6 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mandala-crm/mandala/internal/auth"
 	"github.com/mandala-crm/mandala/internal/db"
@@ -83,6 +87,16 @@ func NewServerWithObs(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog.Log
 		Description: "Submit an exact draft version for bound human approval (binding recipient, address, body, channel, entity, version).",
 	}, instrumentTool(s, "submit_for_approval", s.submitForApproval))
 
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_checkins",
+		Description: "List active and recent client self check-ins (in_office or online_waiting) for the authenticated firm.",
+	}, instrumentTool(s, "list_checkins", s.listCheckins))
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "update_checkin_state",
+		Description: "Transition a client check-in state (e.g., in_session, completed, cancelled) or link a contact.",
+	}, instrumentTool(s, "update_checkin_state", s.updateCheckinState))
+
 	return srv
 }
 
@@ -99,10 +113,26 @@ func instrumentTool[In, Out any](
 	fn func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error),
 ) func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		ctx, span := otel.Tracer("mandala-crm").Start(ctx, "mcp.tool."+toolName,
+			trace.WithAttributes(attribute.String("mcp.tool", toolName)),
+		)
+		if p, ok := auth.FromContext(ctx); ok {
+			span.SetAttributes(
+				attribute.String("firm_id", p.FirmID.String()),
+				attribute.String("role", p.Role),
+			)
+		}
+		defer span.End()
+
 		start := time.Now()
 		res, out, err := fn(ctx, req, in)
 		duration := time.Since(start)
 		outcome := classifyToolOutcome(out, err)
+		span.SetAttributes(attribute.String("outcome", outcome))
+		if outcome == "error" && err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "mcp tool execution failed")
+		}
 
 		if s.metrics != nil {
 			s.metrics.MCPToolCallsTotal.WithLabelValues(toolName, outcome).Inc()

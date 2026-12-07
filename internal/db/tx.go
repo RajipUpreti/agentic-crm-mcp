@@ -8,6 +8,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ErrMissingFirmID is returned when a tenant-scoped transaction is requested with uuid.Nil.
@@ -39,7 +43,18 @@ func RunInTxWithResult[T any](ctx context.Context, pool *pgxpool.Pool, firmID uu
 	return result, nil
 }
 
-func runInTx(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, opts pgx.TxOptions, fn func(ctx context.Context, tx pgx.Tx) error) error {
+func runInTx(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, opts pgx.TxOptions, fn func(ctx context.Context, tx pgx.Tx) error) (err error) {
+	ctx, span := otel.Tracer("mandala-crm").Start(ctx, "db.tx",
+		trace.WithAttributes(attribute.String("firm_id", firmID.String())),
+	)
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "db transaction failed")
+		}
+		span.End()
+	}()
+
 	if pool == nil {
 		return errors.New("db: pool is nil")
 	}

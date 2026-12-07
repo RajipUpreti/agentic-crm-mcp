@@ -58,6 +58,25 @@ type CallEvent struct {
 	CreatedAt  time.Time   `json:"created_at"`
 }
 
+type ClientCheckin struct {
+	ID             uuid.UUID   `json:"id"`
+	FirmID         uuid.UUID   `json:"firm_id"`
+	ContactID      *uuid.UUID  `json:"contact_id"`
+	MatterID       *uuid.UUID  `json:"matter_id"`
+	Mode           string      `json:"mode"`
+	State          string      `json:"state"`
+	OfficeName     pgtype.Text `json:"office_name"`
+	ChannelLabel   pgtype.Text `json:"channel_label"`
+	VisitorName    string      `json:"visitor_name"`
+	AppointmentRef pgtype.Text `json:"appointment_ref"`
+	Notes          pgtype.Text `json:"notes"`
+	CheckedInAt    time.Time   `json:"checked_in_at"`
+	CalledAt       *time.Time  `json:"called_at"`
+	CompletedAt    *time.Time  `json:"completed_at"`
+	CreatedAt      time.Time   `json:"created_at"`
+	UpdatedAt      time.Time   `json:"updated_at"`
+}
+
 type Contact struct {
 	ID                      uuid.UUID   `json:"id"`
 	FirmID                  uuid.UUID   `json:"firm_id"`

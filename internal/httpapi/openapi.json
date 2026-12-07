@@ -123,39 +123,31 @@
     "/api/contacts": {
       "post": {
         "tags": ["Contacts"],
-        "summary": "Create a new contact",
-        "description": "Creates a contact scoped to the authenticated principal's firm via RLS (`RunInTx`). Normalizes `\"-\"` and empty strings to `null`.",
+        "summary": "Create a tenant-scoped contact with transactional audit receipt",
         "security": [{ "BearerAuth": [] }],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/CreateContactRequest" },
-              "example": {
-                "office_name": "Sydney Office",
-                "full_name": "Aarav Thapa",
-                "country_of_passport": "Nepal",
-                "country_of_residence": "Australia",
-                "city": "Sydney",
-                "phone_e164": "+61491570001",
-                "email": "aarav.thapa.example@example.com",
-                "preferred_channel": "sms",
-                "status": "Lead",
-                "tags": ["Online Form"]
+              "schema": {
+                "type": "object",
+                "required": ["full_name"],
+                "properties": {
+                  "full_name": { "type": "string" },
+                  "aliases": { "type": "array", "items": { "type": "string" } },
+                  "phone_e164": { "type": "string" },
+                  "email": { "type": "string" },
+                  "preferred_channel": { "type": "string", "enum": ["sms", "call", "email"] },
+                  "is_shared_number": { "type": "boolean" },
+                  "custom_fields": { "type": "object" }
+                }
               }
             }
           }
         },
         "responses": {
-          "201": {
-            "description": "Contact created",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ContactResponse" }
-              }
-            }
-          },
-          "400": { "description": "Invalid request payload or validation error" },
+          "201": { "description": "Contact created" },
+          "400": { "description": "Invalid request payload" },
           "401": { "description": "Unauthorized" }
         }
       }
@@ -413,10 +405,10 @@
         }
       }
     },
-    "/api/contacts": {
+    "/api/checkins": {
       "post": {
-        "tags": ["Contacts"],
-        "summary": "Create a tenant-scoped contact with transactional audit receipt",
+        "tags": ["Check-ins"],
+        "summary": "Create a client self check-in (in_office or online_waiting)",
         "security": [{ "BearerAuth": [] }],
         "requestBody": {
           "required": true,
@@ -424,24 +416,72 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["full_name"],
+                "required": ["mode", "visitor_name"],
                 "properties": {
-                  "full_name": { "type": "string" },
-                  "aliases": { "type": "array", "items": { "type": "string" } },
+                  "mode": { "type": "string", "enum": ["in_office", "online_waiting"] },
+                  "visitor_name": { "type": "string" },
+                  "contact_id": { "type": "string", "format": "uuid" },
+                  "matter_id": { "type": "string", "format": "uuid" },
+                  "office_name": { "type": "string" },
+                  "channel_label": { "type": "string" },
+                  "appointment_ref": { "type": "string" },
+                  "notes": { "type": "string" },
                   "phone_e164": { "type": "string" },
-                  "email": { "type": "string" },
-                  "preferred_channel": { "type": "string", "enum": ["sms", "call", "email"] },
-                  "is_shared_number": { "type": "boolean" },
-                  "custom_fields": { "type": "object" }
+                  "email": { "type": "string" }
                 }
               }
             }
           }
         },
         "responses": {
-          "201": { "description": "Contact created" },
+          "201": { "description": "Check-in created" },
           "400": { "description": "Invalid request payload" },
           "401": { "description": "Unauthorized" }
+        }
+      },
+      "get": {
+        "tags": ["Check-ins"],
+        "summary": "List active and recent client check-ins for the authenticated firm",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "mode", "in": "query", "schema": { "type": "string", "enum": ["in_office", "online_waiting"] } },
+          { "name": "state", "in": "query", "schema": { "type": "string", "enum": ["checked_in", "needs_disambiguation", "in_session", "completed", "cancelled"] } }
+        ],
+        "responses": {
+          "200": { "description": "List of check-ins" },
+          "400": { "description": "Invalid filter" },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    },
+    "/api/checkins/{id}/state": {
+      "post": {
+        "tags": ["Check-ins"],
+        "summary": "Transition client check-in state or link disambiguated contact",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["state"],
+                "properties": {
+                  "state": { "type": "string", "enum": ["checked_in", "needs_disambiguation", "in_session", "completed", "cancelled"] },
+                  "contact_id": { "type": "string", "format": "uuid" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Check-in state updated" },
+          "400": { "description": "Invalid request" },
+          "401": { "description": "Unauthorized" },
+          "404": { "description": "Check-in not found" }
         }
       }
     }
