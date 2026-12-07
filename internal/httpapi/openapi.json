@@ -20,6 +20,55 @@
       }
     },
     "schemas": {
+      "CreateContactRequest": {
+        "type": "object",
+        "required": ["full_name"],
+        "properties": {
+          "office_name": { "type": "string", "nullable": true, "example": "Sydney Office" },
+          "full_name": { "type": "string", "minLength": 1, "example": "Aarav Thapa" },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "dob": { "type": "string", "format": "date", "nullable": true, "example": "1998-05-14" },
+          "gender": { "type": "string", "nullable": true },
+          "country_of_passport": { "type": "string", "nullable": true, "example": "Nepal" },
+          "passport_number": { "type": "string", "nullable": true },
+          "country_of_residence": { "type": "string", "nullable": true, "example": "Australia" },
+          "city": { "type": "string", "nullable": true, "example": "Sydney" },
+          "phone_e164": { "type": "string", "nullable": true, "example": "+61491570001" },
+          "phone_verified_at": { "type": "string", "format": "date-time", "nullable": true },
+          "phone_verification_source": { "type": "string", "nullable": true },
+          "is_shared_number": { "type": "boolean", "default": false },
+          "email": { "type": "string", "format": "email", "nullable": true, "example": "aarav.thapa.example@example.com" },
+          "secondary_email": { "type": "string", "format": "email", "nullable": true },
+          "preferred_channel": { "type": "string", "nullable": true, "enum": ["sms", "call", "email"] },
+          "safe_contact_notes": { "type": "string", "nullable": true },
+          "marketing_opt_in": { "type": "boolean", "default": false },
+          "status": { "type": "string", "default": "Lead" },
+          "source_title": { "type": "string", "nullable": true, "example": "Office Check-In" },
+          "sub_agent_name": { "type": "string", "nullable": true },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "interested_services": { "type": "array", "items": { "type": "string" } },
+          "education_degree_levels": { "type": "array", "items": { "type": "string" } },
+          "preferred_intake": { "type": "string", "nullable": true },
+          "client_portal_status": { "type": "string", "nullable": true },
+          "custom_fields": { "type": "object", "additionalProperties": true }
+        }
+      },
+      "ContactResponse": {
+        "allOf": [
+          { "$ref": "#/components/schemas/CreateContactRequest" },
+          {
+            "type": "object",
+            "required": ["id", "firm_id", "version", "created_at", "updated_at"],
+            "properties": {
+              "id": { "type": "string", "format": "uuid" },
+              "firm_id": { "type": "string", "format": "uuid" },
+              "version": { "type": "integer", "format": "int32", "minimum": 1 },
+              "created_at": { "type": "string", "format": "date-time" },
+              "updated_at": { "type": "string", "format": "date-time" }
+            }
+          }
+        ]
+      },
       "ApproveResponse": {
         "type": "object",
         "properties": {
@@ -68,6 +117,46 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/contacts": {
+      "post": {
+        "tags": ["Contacts"],
+        "summary": "Create a new contact",
+        "description": "Creates a contact scoped to the authenticated principal's firm via RLS (`RunInTx`). Normalizes `\"-\"` and empty strings to `null`.",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateContactRequest" },
+              "example": {
+                "office_name": "Sydney Office",
+                "full_name": "Aarav Thapa",
+                "country_of_passport": "Nepal",
+                "country_of_residence": "Australia",
+                "city": "Sydney",
+                "phone_e164": "+61491570001",
+                "email": "aarav.thapa.example@example.com",
+                "preferred_channel": "sms",
+                "status": "Lead",
+                "tags": ["Online Form"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Contact created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ContactResponse" }
+              }
+            }
+          },
+          "400": { "description": "Invalid request payload or validation error" },
+          "401": { "description": "Unauthorized" }
         }
       }
     },
@@ -299,6 +388,59 @@
         ],
         "responses": {
           "200": { "description": "Session terminated" },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "tags": ["Operations"],
+        "summary": "Database-backed health check",
+        "responses": {
+          "200": { "description": "Healthy" },
+          "503": { "description": "Unhealthy (database ping failed)" }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": ["Operations"],
+        "summary": "Prometheus metrics scrape endpoint",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Prometheus text exposition format" },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    },
+    "/api/contacts": {
+      "post": {
+        "tags": ["Contacts"],
+        "summary": "Create a tenant-scoped contact with transactional audit receipt",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["full_name"],
+                "properties": {
+                  "full_name": { "type": "string" },
+                  "aliases": { "type": "array", "items": { "type": "string" } },
+                  "phone_e164": { "type": "string" },
+                  "email": { "type": "string" },
+                  "preferred_channel": { "type": "string", "enum": ["sms", "call", "email"] },
+                  "is_shared_number": { "type": "boolean" },
+                  "custom_fields": { "type": "object" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Contact created" },
+          "400": { "description": "Invalid request payload" },
           "401": { "description": "Unauthorized" }
         }
       }

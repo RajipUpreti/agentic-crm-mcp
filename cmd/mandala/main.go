@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,13 +23,16 @@ import (
 	dbassets "github.com/mandala-crm/mandala/db"
 	"github.com/mandala-crm/mandala/internal/httpapi"
 	"github.com/mandala-crm/mandala/internal/mcpserver"
+	"github.com/mandala-crm/mandala/internal/obs"
 	"github.com/mandala-crm/mandala/internal/outbox"
 	"github.com/mandala-crm/mandala/internal/seed"
 	"github.com/mandala-crm/mandala/internal/sms"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: parseLogLevel(os.Getenv("LOG_LEVEL")),
+	}))
 	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -135,8 +139,10 @@ func runServe(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("init sms sender: %w", err)
 	}
 
+	metrics := obs.NewMetrics(pool)
+
 	workers := river.NewWorkers()
-	river.AddWorker(workers, outbox.NewSendSMSWorker(pool, smsSender, logger))
+	river.AddWorker(workers, outbox.NewSendSMSWorkerWithMetrics(pool, smsSender, logger, metrics))
 
 	riverClient, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Queues: map[string]river.QueueConfig{
@@ -161,10 +167,10 @@ func runServe(ctx context.Context, logger *slog.Logger) error {
 		port = "8080"
 	}
 
-	mcpHandler := mcpserver.NewHTTPHandler(pool, tokenStore, &mcp.StreamableHTTPOptions{
+	mcpHandler := mcpserver.NewHTTPHandlerWithObs(pool, tokenStore, &mcp.StreamableHTTPOptions{
 		Logger: logger,
-	})
-	handler := httpapi.NewMux(pool, tokenStore, riverClient, smsSender, mcpHandler)
+	}, metrics, logger)
+	handler := httpapi.NewMux(pool, tokenStore, riverClient, smsSender, mcpHandler, httpapi.WithObservability(metrics, logger))
 
 	srv := &http.Server{
 		Addr:              ":" + port,
@@ -207,4 +213,17 @@ func verifyRuntimeRole(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("runtime role %q must not have SUPERUSER or BYPASSRLS privileges", roleName)
 	}
 	return nil
+}
+
+func parseLogLevel(raw string) slog.Level {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "DEBUG":
+		return slog.LevelDebug
+	case "WARN", "WARNING":
+		return slog.LevelWarn
+	case "ERROR":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }

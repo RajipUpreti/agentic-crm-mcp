@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/mandala-crm/mandala/internal/db"
 	"github.com/mandala-crm/mandala/internal/db/sqlc"
+	"github.com/mandala-crm/mandala/internal/obs"
 	"github.com/mandala-crm/mandala/internal/sms"
 )
 
@@ -37,10 +39,16 @@ type SendSMSWorker struct {
 	queries *sqlc.Queries
 	sender  sms.Sender
 	logger  *slog.Logger
+	metrics *obs.Metrics
 }
 
 // NewSendSMSWorker constructs a SendSMSWorker.
 func NewSendSMSWorker(pool *pgxpool.Pool, sender sms.Sender, logger *slog.Logger) *SendSMSWorker {
+	return NewSendSMSWorkerWithMetrics(pool, sender, logger, nil)
+}
+
+// NewSendSMSWorkerWithMetrics constructs a SendSMSWorker with Prometheus metrics.
+func NewSendSMSWorkerWithMetrics(pool *pgxpool.Pool, sender sms.Sender, logger *slog.Logger, metrics *obs.Metrics) *SendSMSWorker {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -49,6 +57,7 @@ func NewSendSMSWorker(pool *pgxpool.Pool, sender sms.Sender, logger *slog.Logger
 		queries: sqlc.New(),
 		sender:  sender,
 		logger:  logger,
+		metrics: metrics,
 	}
 }
 
@@ -110,27 +119,45 @@ func (w *SendSMSWorker) Work(ctx context.Context, job *river.Job[SendSMSArgs]) e
 		}, nil
 	})
 	if err != nil {
+		attrs := []any{
+			"firm_id", args.FirmID.String(),
+			"message_id", args.MessageID.String(),
+			"approval_id", args.ApprovalID.String(),
+			"river_job_id", job.ID,
+			"version_key", versionKey,
+		}
+		attrs = append(attrs, obs.PgErrorAttrs(err)...)
+		w.logger.Error("sms dispatch preparation failed", attrs...)
 		return err
 	}
 	if prep.skip {
 		return nil
 	}
 
+	start := time.Now()
 	res, sendErr := w.sender.Send(ctx, prep.outbound)
+	duration := time.Since(start)
 	if sendErr != nil && res.State == "" {
 		res.State = sms.StateUnknown
 		res.ErrorCode = "sender_error"
 	}
 
+	if w.metrics != nil {
+		w.metrics.SMSDispatchesTotal.WithLabelValues(w.sender.Name(), res.State).Inc()
+		w.metrics.SMSDispatchDurationSeconds.WithLabelValues(w.sender.Name(), res.State).Observe(duration.Seconds())
+	}
+
 	// Never log raw SMS body or phone number; log only record IDs and version keys.
 	w.logger.Info("sms dispatch attempted",
-		"firm_id", args.FirmID,
-		"message_id", args.MessageID,
-		"approval_id", args.ApprovalID,
+		"firm_id", args.FirmID.String(),
+		"message_id", args.MessageID.String(),
+		"approval_id", args.ApprovalID.String(),
+		"river_job_id", job.ID,
 		"version_key", versionKey,
 		"provider", w.sender.Name(),
 		"state", res.State,
 		"provider_message_id", res.ProviderMessageID,
+		"duration_ms", duration.Milliseconds(),
 	)
 
 	return db.RunInTx(ctx, w.pool, args.FirmID, func(ctx context.Context, tx pgx.Tx) error {
@@ -171,10 +198,16 @@ func (w *SendSMSWorker) Work(ctx context.Context, job *river.Job[SendSMSArgs]) e
 
 // ReconcileReceipt updates message delivery state from a provider callback or status poll.
 func ReconcileReceipt(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, providerMessageID, rawStatus, actor string) (sqlc.Message, error) {
+	return ReconcileReceiptWithObs(ctx, pool, firmID, providerMessageID, rawStatus, actor, nil, nil)
+}
+
+// ReconcileReceiptWithObs updates message delivery state and records observability metrics/logs.
+func ReconcileReceiptWithObs(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, providerMessageID, rawStatus, actor string, metrics *obs.Metrics, logger *slog.Logger) (sqlc.Message, error) {
 	queries := sqlc.New()
 	normalized := sms.NormalizeReceiptStatus(rawStatus)
+	log := obs.LoggerFromContext(ctx, logger)
 
-	return db.RunInTxWithResult(ctx, pool, firmID, func(ctx context.Context, tx pgx.Tx) (sqlc.Message, error) {
+	msg, err := db.RunInTxWithResult(ctx, pool, firmID, func(ctx context.Context, tx pgx.Tx) (sqlc.Message, error) {
 		msg, err := queries.GetMessageByProviderID(ctx, tx, pgtype.Text{String: providerMessageID, Valid: true})
 		if err != nil {
 			return sqlc.Message{}, fmt.Errorf("lookup message by provider id: %w", err)
@@ -205,17 +238,47 @@ func ReconcileReceipt(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID,
 		}
 		return updated, nil
 	})
+	if err != nil {
+		attrs := []any{
+			"firm_id", firmID.String(),
+			"provider_message_id", providerMessageID,
+			"state", normalized,
+		}
+		attrs = append(attrs, obs.PgErrorAttrs(err)...)
+		log.Warn("sms receipt reconciliation failed", attrs...)
+		return sqlc.Message{}, err
+	}
+
+	if metrics != nil {
+		metrics.SMSReceiptsTotal.WithLabelValues(rawStatus, normalized).Inc()
+	}
+	log.Info("sms receipt reconciled",
+		"firm_id", firmID.String(),
+		"message_id", msg.ID.String(),
+		"provider_message_id", providerMessageID,
+		"state", normalized,
+	)
+	return msg, nil
 }
 
 // ReconcileUnknownMessages polls the SMS sender for any messages stuck in state='unknown'.
 func ReconcileUnknownMessages(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, sender sms.Sender, actor string) (int, error) {
+	return ReconcileUnknownMessagesWithObs(ctx, pool, firmID, sender, actor, nil, nil)
+}
+
+// ReconcileUnknownMessagesWithObs polls the SMS sender for unknown messages and records observability metrics/logs.
+func ReconcileUnknownMessagesWithObs(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, sender sms.Sender, actor string, metrics *obs.Metrics, logger *slog.Logger) (int, error) {
 	queries := sqlc.New()
+	log := obs.LoggerFromContext(ctx, logger)
 	var msgs []sqlc.Message
 	if err := db.RunInReadOnlyTx(ctx, pool, firmID, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		msgs, err = queries.ListUnknownMessages(ctx, tx, 50)
 		return err
 	}); err != nil {
+		attrs := []any{"firm_id", firmID.String()}
+		attrs = append(attrs, obs.PgErrorAttrs(err)...)
+		log.Error("list unknown sms messages failed", attrs...)
 		return 0, err
 	}
 
@@ -228,11 +291,18 @@ func ReconcileUnknownMessages(ctx context.Context, pool *pgxpool.Pool, firmID uu
 		if qErr != nil || status == sms.StateUnknown {
 			continue
 		}
-		if _, err := ReconcileReceipt(ctx, pool, firmID, msg.ProviderMessageID.String, status, actor); err != nil {
+		if _, err := ReconcileReceiptWithObs(ctx, pool, firmID, msg.ProviderMessageID.String, status, actor, metrics, logger); err != nil {
 			return resolved, err
 		}
 		resolved++
 	}
+	if resolved > 0 && metrics != nil {
+		metrics.SMSUnknownReconciledTotal.Add(float64(resolved))
+	}
+	log.Info("sms unknown reconciliation complete",
+		"firm_id", firmID.String(),
+		"resolved_count", resolved,
+	)
 	return resolved, nil
 }
 

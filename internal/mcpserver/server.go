@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -20,11 +21,17 @@ import (
 	"github.com/mandala-crm/mandala/internal/auth"
 	"github.com/mandala-crm/mandala/internal/db"
 	"github.com/mandala-crm/mandala/internal/db/sqlc"
+	"github.com/mandala-crm/mandala/internal/obs"
 )
 
 // NewHTTPHandler builds the Streamable HTTP MCP handler protected by auth.Middleware.
 func NewHTTPHandler(pool *pgxpool.Pool, store *auth.TokenStore, opts *mcp.StreamableHTTPOptions) http.Handler {
-	srv := NewServer(pool)
+	return NewHTTPHandlerWithObs(pool, store, opts, nil, nil)
+}
+
+// NewHTTPHandlerWithObs builds the Streamable HTTP MCP handler with observability.
+func NewHTTPHandlerWithObs(pool *pgxpool.Pool, store *auth.TokenStore, opts *mcp.StreamableHTTPOptions, metrics *obs.Metrics, logger *slog.Logger) http.Handler {
+	srv := NewServerWithObs(pool, metrics, logger)
 	if opts == nil {
 		opts = &mcp.StreamableHTTPOptions{}
 	}
@@ -36,6 +43,14 @@ func NewHTTPHandler(pool *pgxpool.Pool, store *auth.TokenStore, opts *mcp.Stream
 
 // NewServer constructs an MCP server with Phase 1 synthetic CRM actions registered.
 func NewServer(pool *pgxpool.Pool) *mcp.Server {
+	return NewServerWithObs(pool, nil, nil)
+}
+
+// NewServerWithObs constructs an MCP server with Phase 1 synthetic CRM actions and observability.
+func NewServerWithObs(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog.Logger) *mcp.Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "mandala-crm",
 		Version: "0.1.0",
@@ -44,27 +59,29 @@ func NewServer(pool *pgxpool.Pool) *mcp.Server {
 	s := &service{
 		pool:    pool,
 		queries: sqlc.New(),
+		metrics: metrics,
+		logger:  logger,
 	}
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_queue",
 		Description: "List open and waiting follow-up tasks for the authenticated firm, hiding restricted matters from ordinary staff.",
-	}, s.listQueue)
+	}, instrumentTool(s, "list_queue", s.listQueue))
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "record_call_outcome",
 		Description: "Record a phone call event and update the associated task status and next action.",
-	}, s.recordCallOutcome)
+	}, instrumentTool(s, "record_call_outcome", s.recordCallOutcome))
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "prepare_callback_draft",
 		Description: "Create or update a versioned outbound callback draft (invalidating prior approvals if edited).",
-	}, s.prepareCallbackDraft)
+	}, instrumentTool(s, "prepare_callback_draft", s.prepareCallbackDraft))
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "submit_for_approval",
 		Description: "Submit an exact draft version for bound human approval (binding recipient, address, body, channel, entity, version).",
-	}, s.submitForApproval)
+	}, instrumentTool(s, "submit_for_approval", s.submitForApproval))
 
 	return srv
 }
@@ -72,6 +89,67 @@ func NewServer(pool *pgxpool.Pool) *mcp.Server {
 type service struct {
 	pool    *pgxpool.Pool
 	queries *sqlc.Queries
+	metrics *obs.Metrics
+	logger  *slog.Logger
+}
+
+func instrumentTool[In, Out any](
+	s *service,
+	toolName string,
+	fn func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error),
+) func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error) {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		start := time.Now()
+		res, out, err := fn(ctx, req, in)
+		duration := time.Since(start)
+		outcome := classifyToolOutcome(out, err)
+
+		if s.metrics != nil {
+			s.metrics.MCPToolCallsTotal.WithLabelValues(toolName, outcome).Inc()
+			s.metrics.MCPToolDurationSeconds.WithLabelValues(toolName, outcome).Observe(duration.Seconds())
+		}
+
+		logger := obs.LoggerFromContext(ctx, s.logger)
+		attrs := []any{
+			"tool_name", toolName,
+			"outcome", outcome,
+			"duration_ms", duration.Milliseconds(),
+		}
+		if err != nil {
+			attrs = append(attrs, obs.PgErrorAttrs(err)...)
+			logger.Warn("mcp tool call failed", attrs...)
+		} else {
+			logger.Info("mcp tool call", attrs...)
+		}
+		return res, out, err
+	}
+}
+
+func classifyToolOutcome(out any, err error) string {
+	if err != nil {
+		msg := strings.ToLower(err.Error())
+		switch {
+		case strings.Contains(msg, "forbidden:"):
+			return "forbidden"
+		case strings.Contains(msg, "not found") || errors.Is(err, pgx.ErrNoRows):
+			return "not_found"
+		case strings.Contains(msg, "required") || strings.Contains(msg, "invalid") || strings.Contains(msg, "must be"):
+			return "validation_error"
+		default:
+			return "error"
+		}
+	}
+	switch v := out.(type) {
+	case PrepareCallbackDraftOutput:
+		if v.SharedNumberWarning {
+			return "disambiguation_needed"
+		}
+	case SubmitForApprovalOutput:
+		if v.State == "pending" {
+			return "approval_pending"
+		}
+	}
+	return "ok"
 }
 
 func requirePrincipal(ctx context.Context) (auth.Principal, error) {

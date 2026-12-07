@@ -54,3 +54,16 @@ func TestSwaggerEndpoints(t *testing.T) {
 		t.Fatalf("GET /swagger = (%d, %q), want (301, /docs)", swRec.Code, swRec.Header().Get("Location"))
 	}
 }
+
+
+func TestCreateContact_ValidationAndAuth(t *testing.T) {
+	mux := NewMux(nil, nil, nil, nil, nil)
+
+	// Unauthenticated request -> 401.
+	req := httptest.NewRequest(http.MethodPost, "/api/contacts", strings.NewReader(`{"full_name":"Jane Doe"}`))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST /api/contacts status = %d, want 401", rec.Code)
+	}
+}
