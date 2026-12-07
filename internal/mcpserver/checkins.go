@@ -68,10 +68,11 @@ func (s *service) listCheckins(ctx context.Context, _ *mcp.CallToolRequest, in L
 
 	rows, err := db.RunInTxWithResult(ctx, s.pool, p.FirmID, func(ctx context.Context, tx pgx.Tx) ([]sqlc.ClientCheckin, error) {
 		return s.queries.ListActiveClientCheckins(ctx, tx, sqlc.ListActiveClientCheckinsParams{
-			FirmID: p.FirmID,
-			Mode:   modeFilter,
-			State:  stateFilter,
-			Limit:  limit,
+			FirmID:          p.FirmID,
+			AllowRestricted: p.CanViewRestricted,
+			Mode:            modeFilter,
+			State:           stateFilter,
+			LimitRows:       limit,
 		})
 	})
 	if err != nil {
@@ -142,6 +143,22 @@ func (s *service) updateCheckinState(ctx context.Context, _ *mcp.CallToolRequest
 	}
 
 	out, err := db.RunInTxWithResult(ctx, s.pool, p.FirmID, func(ctx context.Context, tx pgx.Tx) (UpdateCheckinStateOutput, error) {
+		checkin, err := s.queries.GetClientCheckinByID(ctx, tx, sqlc.GetClientCheckinByIDParams{
+			ID: checkinID, FirmID: p.FirmID,
+		})
+		if err != nil {
+			return UpdateCheckinStateOutput{}, fmt.Errorf("load checkin: %w", err)
+		}
+		if checkin.MatterID != nil {
+			if _, err := loadAccessibleMatter(ctx, tx, s.queries, p, *checkin.MatterID); err != nil {
+				return UpdateCheckinStateOutput{}, err
+			}
+		}
+		if contactID != nil {
+			if _, err := s.queries.GetContactByID(ctx, tx, *contactID); err != nil {
+				return UpdateCheckinStateOutput{}, fmt.Errorf("contact not found: %w", err)
+			}
+		}
 		row, err := s.queries.TransitionClientCheckinState(ctx, tx, sqlc.TransitionClientCheckinStateParams{
 			ID:        checkinID,
 			FirmID:    p.FirmID,

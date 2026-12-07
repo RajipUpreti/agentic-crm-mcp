@@ -7,6 +7,8 @@
 - `00003_contacts.sql` + `POST /api/contacts` with `"-"` / `""` sentinel normalization, `preferred_channel` check constraint, and transactional `InsertAuditReceipt` entries.
 - Observability baseline (`internal/obs`, `slog` JSON logs, `/healthz`, auth-guarded `/metrics`, `pgxpool` collector, and OpenTelemetry OTLP HTTP spans) with strict **zero-PII** guardrails.
 
+**Status note:** Checked boxes below indicate code or test work present in this repository; they do not imply operational approval. Agentcis export mapping, workbook reconciliation, workspace account/scope verification, Australian SMS compliance and live trials, pilot results, and gate sign-off still require authorized source data, accounts, an office-owned number, and business/legal review. The import endpoint currently expects canonical Mandala contact field names; validate the real Agentcis export mapping before any bulk import. The committed Prometheus token file is development-only; non-dev Compose deployments must configure a strong app token and matching secret file.
+
 ---
 
 ## Section 1 — Data Mapping, Access & Governance Readiness
@@ -26,9 +28,9 @@ Before bulk ingestion, client self check-in, or external workspace/SMS cutover:
 ## Section 2 — Deduplication, Disambiguation & Migration Baseline
 
 Establish deterministic, idempotent data handling before large batch runs or live check-ins:
-- [ ] **Sentinel & Normalization Rules:** Ensure `""` and `"-"` values normalize to `NULL` (`nil` in Go), trim whitespace, deduplicate string arrays (`aliases`, `tags`, `interested_services`, `education_degree_levels`), and validate `phone_e164` (`+61...` / E.164) and dates.
-- [ ] **Idempotency & Conflict Policy:**
-  - Key external imports on `(firm_id, legacy_agentcis_id)` (and `(firm_id, source_system, external_id)` in `legacy_import_records`).
+- [x] **Sentinel & Normalization Rules:** Ensure `""` and `"-"` values normalize to `NULL` (`nil` in Go), trim whitespace, deduplicate string arrays (`aliases`, `tags`, `interested_services`, `education_degree_levels`), and validate `phone_e164` (`+61...` / E.164) and dates.
+- [x] **Idempotency & Conflict Policy:**
+  - Key contacts on `(firm_id, legacy_agentcis_id)` and raw imports on `(firm_id, source_system, entity_type, legacy_id)`.
   - Flag potential duplicates, shared-number/email collisions, or ambiguous self check-in matches as `conflict` / `disambiguation_needed` rather than silently overwriting or merging distinct people.
   - Record transactional audit receipts (`InsertAuditReceipt`) for applied imports, check-ins, conflicts, and manual resolutions without storing raw PII in audit metadata.
 - [ ] **Dry-Run & Batch Metrics Baseline:** Run a dry-run / staged import on a representative sample and measure batch duration, `created_count`, `updated_or_linked_count`, `conflict_count`, `failed_count`, and `pgxpool` connection usage.
@@ -37,19 +39,19 @@ Establish deterministic, idempotent data handling before large batch runs or liv
 
 ## Section 3 — Technical Build (Phase 2 Slices)
 
-### 3.1 Migration & `sqlc` Queries (`00004_phase2_imports_and_checkin.sql`, `db/queries/crm.sql`)
-- [ ] Create `db/migrations/00004_phase2_imports_and_checkin.sql` (`-- +goose Up` and `-- +goose Down`) with `FORCE ROW LEVEL SECURITY` on any new import/batch/resolution and client self check-in / waiting-queue tables, plus tenant-scoped lookup indexes on `contacts`.
-- [ ] Model check-in mode (`in_office`, `online_waiting`), check-in state (`checked_in`, `in_session`, `completed`, `cancelled`, `needs_disambiguation`), office/location or session reference, linked `contact_id` / `matter_id` (nullable when disambiguation is needed), and timestamps (`checked_in_at`, `called_at`, `completed_at`).
-- [ ] Add `sqlc` queries for staging `legacy_import_records`, looking up existing contacts within `firm_id`, creating/updating/listing self check-in entries, recording import/check-in outcomes, and inserting audit receipts; run `sqlc generate`.
+### 3.1 Migration & `sqlc` Queries (`00004_client_checkins.sql`, `00005_phase2_import_batches.sql`, `db/queries/crm.sql`)
+- [x] Create tenant-protected import batch and check-in schema with `FORCE ROW LEVEL SECURITY`, plus tenant-scoped contact lookup indexes.
+- [x] Model check-in mode (`in_office`, `online_waiting`), state (including `needs_disambiguation`), office/channel context, nullable linked records, and check-in/called/completed timestamps.
+- [x] Add `sqlc` queries for staging `legacy_import_records`, looking up existing contacts within `firm_id`, creating/updating/listing check-ins, recording outcomes, and inserting audit receipts; run `sqlc generate`.
 
 ### 3.2 Agentcis Ingestion, Check-In & Contact/Matter APIs (`internal/httpapi`)
-- [ ] Implement `POST /api/imports/agentcis/contacts` behind `auth.Middleware` using `db.RunInTxWithResult` and `http.MaxBytesReader`.
-- [ ] Implement client self check-in endpoints (e.g., `POST /api/checkins` for in-office and online waiting check-in, and `GET /api/checkins` / status transition endpoints for staff/lawyers/consultants) strictly scoped to `firm_id` and `FORCE ROW LEVEL SECURITY`, with token/kiosk/session scoping so unauthenticated or cross-firm access is denied.
-- [ ] Add read/search support (e.g., `GET /api/contacts` scoped strictly by RLS) and document all new endpoints in `internal/httpapi/openapi.json`.
-- [ ] Ensure all error mappings (`400`, `401`, `403`, `404`, `409`, `500`) never leak SQL details or PII.
+- [x] Implement `POST /api/imports/agentcis/contacts` behind role-restricted bearer auth using `db.RunInTxWithResult` and `http.MaxBytesReader`.
+- [x] Implement in-office and online check-in endpoints with staff and firm-scoped kiosk roles; enforce RLS, hide kiosk record details, and deny cross-firm links.
+- [x] Add tenant-scoped contact search at `GET /api/contacts` and document these endpoints in `internal/httpapi/openapi.json`.
+- [x] Ensure implemented HTTP and MCP error mappings (`400`, `401`, `403`, `404`, `409`, `500`) never leak SQL details or PII.
 
 ### 3.3 Expanded MCP Tools (`internal/mcpserver/server.go`)
-- [ ] Add safe MCP tools for contact/matter search, task status updates, and viewing/advancing checked-in `in_office` and `online_waiting` clients while preserving:
+- [x] Add safe MCP tools for contact/matter search, task status updates, and viewing/advancing checked-in `in_office` and `online_waiting` clients while preserving:
   - Firm RLS scoping (`firm_id` from authenticated context only),
   - Restricted-matter enforcement (e.g., `LEG-2026-SEC`),
   - Human approval gates on outbound actions (`submit_for_approval` -> `POST /api/approvals/{id}/approve` -> River outbox).
@@ -59,7 +61,8 @@ Establish deterministic, idempotent data handling before large batch runs or liv
 - [ ] Validate live Australian SMS (`+61...`) dispatch, webhook receipt reconciliation (`ReconcileReceiptWithObs`), and unknown-state recovery (`ReconcileUnknownMessagesWithObs`) through River workers.
 
 ### 3.5 Observability & Zero-PII Verification (`internal/obs`)
-- [ ] Add spans and low-cardinality metrics for import batches (`import.agentcis.contacts`), self check-ins (`checkin.create`, `checkin.transition` with mode `in_office` / `online_waiting` and outcome), disambiguation outcomes, and any new MCP tools/endpoints.
+- [x] Add spans and low-cardinality metrics for import batches (`import.agentcis.contacts`), self check-ins (`checkin.create`, `checkin.transition` with mode `in_office` / `online_waiting` and outcome), disambiguation outcomes, and new MCP tools/endpoints.
+- [x] Protect `/metrics` with a dedicated `metrics` principal and scrape it using a read-only Compose secret.
 - [ ] Verify via unit and integration tests (`go test -race -count=1 ./...`) that `full_name`, `phone_e164`, `email`, `passport_number`, `dob`, `safe_contact_notes`, `custom_fields`, and message bodies never appear in logs, metrics, or trace attributes.
 
 ---

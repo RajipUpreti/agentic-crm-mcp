@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 )
+
+var e164Pattern = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
 
 // CreateContactRequest represents the JSON payload accepted by POST /api/contacts.
 // FirmID is derived from the authenticated session context (never trusted from the body).

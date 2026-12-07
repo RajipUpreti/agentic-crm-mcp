@@ -34,6 +34,7 @@ services:
       OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
       OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-mandala-crm}
       OTEL_TRACES_SAMPLER_RATIO: ${OTEL_TRACES_SAMPLER_RATIO:-1.0}
+      PROMETHEUS_BEARER_TOKEN: ${PROMETHEUS_BEARER_TOKEN:-dev-prometheus-token}
     ports:
       - "127.0.0.1:${PORT:-8080}:8080"
     volumes:
@@ -52,6 +53,10 @@ services:
     image: prom/prometheus:v3.16.0-distroless
     profiles: ["observability"]
     restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+    secrets:
+      - prometheus_bearer_token
     volumes:
       - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-storage:/prometheus
@@ -116,3 +121,7 @@ volumes:
   prometheus-storage:
   tempo-storage:
   grafana-storage:
+
+secrets:
+  prometheus_bearer_token:
+    file: ${PROMETHEUS_BEARER_TOKEN_FILE:-./deploy/prometheus-token}

@@ -141,15 +141,34 @@ type Firm struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+type LegacyImportBatch struct {
+	ID                   uuid.UUID  `json:"id"`
+	FirmID               uuid.UUID  `json:"firm_id"`
+	SourceSystem         string     `json:"source_system"`
+	DryRun               bool       `json:"dry_run"`
+	Status               string     `json:"status"`
+	CreatedCount         int32      `json:"created_count"`
+	UpdatedOrLinkedCount int32      `json:"updated_or_linked_count"`
+	ConflictCount        int32      `json:"conflict_count"`
+	FailedCount          int32      `json:"failed_count"`
+	DurationMs           int64      `json:"duration_ms"`
+	CreatedBy            string     `json:"created_by"`
+	CreatedAt            time.Time  `json:"created_at"`
+	CompletedAt          *time.Time `json:"completed_at"`
+}
+
 type LegacyImportRecord struct {
-	ID           uuid.UUID `json:"id"`
-	FirmID       uuid.UUID `json:"firm_id"`
-	SourceSystem string    `json:"source_system"`
-	EntityType   string    `json:"entity_type"`
-	LegacyID     string    `json:"legacy_id"`
-	TargetID     uuid.UUID `json:"target_id"`
-	RawPayload   []byte    `json:"raw_payload"`
-	ImportedAt   time.Time `json:"imported_at"`
+	ID           uuid.UUID   `json:"id"`
+	FirmID       uuid.UUID   `json:"firm_id"`
+	SourceSystem string      `json:"source_system"`
+	EntityType   string      `json:"entity_type"`
+	LegacyID     string      `json:"legacy_id"`
+	TargetID     *uuid.UUID  `json:"target_id"`
+	RawPayload   []byte      `json:"raw_payload"`
+	ImportedAt   time.Time   `json:"imported_at"`
+	BatchID      *uuid.UUID  `json:"batch_id"`
+	State        string      `json:"state"`
+	ErrorCode    pgtype.Text `json:"error_code"`
 }
 
 type Matter struct {

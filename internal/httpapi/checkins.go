@@ -24,6 +24,8 @@ import (
 	"github.com/mandala-crm/mandala/internal/obs"
 )
 
+var errRestrictedCheckinMatter = errors.New("restricted matter access denied")
+
 type createCheckinRequest struct {
 	Mode           string `json:"mode"`
 	VisitorName    string `json:"visitor_name"`
@@ -39,14 +41,14 @@ type createCheckinRequest struct {
 
 type checkinResponse struct {
 	CheckinID      string `json:"checkin_id"`
-	FirmID         string `json:"firm_id"`
+	FirmID         string `json:"firm_id,omitempty"`
 	ContactID      string `json:"contact_id,omitempty"`
 	MatterID       string `json:"matter_id,omitempty"`
 	Mode           string `json:"mode"`
 	State          string `json:"state"`
 	OfficeName     string `json:"office_name,omitempty"`
 	ChannelLabel   string `json:"channel_label,omitempty"`
-	VisitorName    string `json:"visitor_name"`
+	VisitorName    string `json:"visitor_name,omitempty"`
 	AppointmentRef string `json:"appointment_ref,omitempty"`
 	CheckedInAt    string `json:"checked_in_at"`
 	CalledAt       string `json:"called_at,omitempty"`
@@ -109,6 +111,11 @@ func createCheckinHandler(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		isKiosk := p.Role == "kiosk"
+		if !isKiosk && !isCheckinStaffRole(p.Role) {
+			http.Error(w, "forbidden: check-in role required", http.StatusForbidden)
+			return
+		}
 
 		var req createCheckinRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
@@ -129,6 +136,10 @@ func createCheckinHandler(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog
 
 		var contactID *uuid.UUID
 		if s := strings.TrimSpace(req.ContactID); s != "" && s != "-" {
+			if isKiosk {
+				http.Error(w, "kiosk check-ins cannot link contact records directly", http.StatusBadRequest)
+				return
+			}
 			parsed, err := uuid.Parse(s)
 			if err != nil {
 				http.Error(w, "invalid contact_id", http.StatusBadRequest)
@@ -139,6 +150,10 @@ func createCheckinHandler(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog
 
 		var matterID *uuid.UUID
 		if s := strings.TrimSpace(req.MatterID); s != "" && s != "-" {
+			if isKiosk {
+				http.Error(w, "kiosk check-ins cannot link matter records directly", http.StatusBadRequest)
+				return
+			}
 			parsed, err := uuid.Parse(s)
 			if err != nil {
 				http.Error(w, "invalid matter_id", http.StatusBadRequest)
@@ -157,6 +172,10 @@ func createCheckinHandler(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog
 
 		phone := normalizeOptionalText(req.PhoneE164)
 		email := normalizeOptionalText(req.Email)
+		if phone.Valid && !e164Pattern.MatchString(phone.String) {
+			http.Error(w, "phone_e164 must use E.164 format", http.StatusBadRequest)
+			return
+		}
 
 		resp, err := db.RunInTxWithResult(ctx, pool, p.FirmID, func(ctx context.Context, tx pgx.Tx) (checkinResponse, error) {
 			state := "checked_in"
@@ -177,6 +196,20 @@ func createCheckinHandler(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog
 					// Walk-in / unlinked check-in
 				default:
 					state = "needs_disambiguation"
+				}
+			}
+			if contactID != nil {
+				if _, err := queries.GetContactByID(ctx, tx, *contactID); err != nil {
+					return checkinResponse{}, fmt.Errorf("check-in contact not found: %w", err)
+				}
+			}
+			if matterID != nil {
+				matter, err := queries.GetMatterByID(ctx, tx, *matterID)
+				if err != nil {
+					return checkinResponse{}, fmt.Errorf("check-in matter not found: %w", err)
+				}
+				if matter.IsRestricted && !p.CanViewRestricted {
+					return checkinResponse{}, errRestrictedCheckinMatter
 				}
 			}
 
@@ -215,6 +248,14 @@ func createCheckinHandler(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog
 			if metrics != nil {
 				metrics.CheckinsTotal.WithLabelValues(mode, "error").Inc()
 			}
+			if errors.Is(err, errRestrictedCheckinMatter) {
+				http.Error(w, "restricted matter access denied", http.StatusForbidden)
+				return
+			}
+			if errors.Is(err, pgx.ErrNoRows) {
+				http.Error(w, "contact or matter not found", http.StatusNotFound)
+				return
+			}
 			attrs := append([]any{"firm_id", p.FirmID.String(), "mode", mode}, obs.PgErrorAttrs(err)...)
 			obs.LoggerFromContext(ctx, logger).Error("create checkin failed", attrs...)
 			http.Error(w, "failed to create check-in", http.StatusInternalServerError)
@@ -233,6 +274,15 @@ func createCheckinHandler(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog
 			"mode", resp.Mode,
 			"state", resp.State,
 		)
+		if isKiosk {
+			resp.FirmID = ""
+			resp.VisitorName = ""
+			resp.ContactID = ""
+			resp.MatterID = ""
+			resp.OfficeName = ""
+			resp.ChannelLabel = ""
+			resp.AppointmentRef = ""
+		}
 		writeJSON(w, http.StatusCreated, resp)
 	})
 }
@@ -243,6 +293,10 @@ func listCheckinsHandler(pool *pgxpool.Pool, logger *slog.Logger) http.Handler {
 		p, ok := auth.FromContext(r.Context())
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if !isCheckinStaffRole(p.Role) {
+			http.Error(w, "forbidden: staff check-in role required", http.StatusForbidden)
 			return
 		}
 
@@ -264,10 +318,11 @@ func listCheckinsHandler(pool *pgxpool.Pool, logger *slog.Logger) http.Handler {
 
 		rows, err := db.RunInTxWithResult(ctx, pool, p.FirmID, func(ctx context.Context, tx pgx.Tx) ([]sqlc.ClientCheckin, error) {
 			return queries.ListActiveClientCheckins(ctx, tx, sqlc.ListActiveClientCheckinsParams{
-				FirmID: p.FirmID,
-				Mode:   modeFilter,
-				State:  stateFilter,
-				Limit:  100,
+				FirmID:          p.FirmID,
+				AllowRestricted: p.CanViewRestricted,
+				Mode:            modeFilter,
+				State:           stateFilter,
+				LimitRows:       100,
 			})
 		})
 		if err != nil {
@@ -294,6 +349,10 @@ func transitionCheckinStateHandler(pool *pgxpool.Pool, metrics *obs.Metrics, log
 		p, ok := auth.FromContext(r.Context())
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if !isCheckinStaffRole(p.Role) {
+			http.Error(w, "forbidden: staff check-in role required", http.StatusForbidden)
 			return
 		}
 
@@ -337,6 +396,26 @@ func transitionCheckinStateHandler(pool *pgxpool.Pool, metrics *obs.Metrics, log
 		defer span.End()
 
 		resp, err := db.RunInTxWithResult(ctx, pool, p.FirmID, func(ctx context.Context, tx pgx.Tx) (checkinResponse, error) {
+			checkin, err := queries.GetClientCheckinByID(ctx, tx, sqlc.GetClientCheckinByIDParams{
+				ID: checkinID, FirmID: p.FirmID,
+			})
+			if err != nil {
+				return checkinResponse{}, err
+			}
+			if checkin.MatterID != nil {
+				matter, err := queries.GetMatterByID(ctx, tx, *checkin.MatterID)
+				if err != nil {
+					return checkinResponse{}, err
+				}
+				if matter.IsRestricted && !p.CanViewRestricted {
+					return checkinResponse{}, errRestrictedCheckinMatter
+				}
+			}
+			if contactID != nil {
+				if _, err := queries.GetContactByID(ctx, tx, *contactID); err != nil {
+					return checkinResponse{}, err
+				}
+			}
 			row, err := queries.TransitionClientCheckinState(ctx, tx, sqlc.TransitionClientCheckinStateParams{
 				ID:        checkinID,
 				FirmID:    p.FirmID,
@@ -367,6 +446,10 @@ func transitionCheckinStateHandler(pool *pgxpool.Pool, metrics *obs.Metrics, log
 				http.Error(w, "check-in not found", http.StatusNotFound)
 				return
 			}
+			if errors.Is(err, errRestrictedCheckinMatter) {
+				http.Error(w, "restricted matter access denied", http.StatusForbidden)
+				return
+			}
 			attrs := append([]any{"firm_id", p.FirmID.String(), "checkin_id", checkinID.String()}, obs.PgErrorAttrs(err)...)
 			obs.LoggerFromContext(ctx, logger).Error("transition checkin failed", attrs...)
 			http.Error(w, "failed to transition check-in", http.StatusInternalServerError)
@@ -383,4 +466,13 @@ func transitionCheckinStateHandler(pool *pgxpool.Pool, metrics *obs.Metrics, log
 		)
 		writeJSON(w, http.StatusOK, resp)
 	})
+}
+
+func isCheckinStaffRole(role string) bool {
+	switch role {
+	case "staff", "lawyer", "admin", "consultant":
+		return true
+	default:
+		return false
+	}
 }

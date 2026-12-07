@@ -97,6 +97,21 @@ func NewServerWithObs(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog.Log
 		Description: "Transition a client check-in state (e.g., in_session, completed, cancelled) or link a contact.",
 	}, instrumentTool(s, "update_checkin_state", s.updateCheckinState))
 
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "search_contacts",
+		Description: "Search contacts in the authenticated firm by name, phone, or email.",
+	}, instrumentTool(s, "search_contacts", s.searchContacts))
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "search_matters",
+		Description: "Search matters in the authenticated firm while hiding restricted matters from unauthorized staff.",
+	}, instrumentTool(s, "search_matters", s.searchMatters))
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "update_task_status",
+		Description: "Update a task's status, next action, waiting state, and due date within an accessible matter.",
+	}, instrumentTool(s, "update_task_status", s.updateTaskStatus))
+
 	return srv
 }
 
@@ -151,6 +166,9 @@ func instrumentTool[In, Out any](
 		} else {
 			logger.Info("mcp tool call", attrs...)
 		}
+		if outcome == "error" {
+			return res, out, errors.New("tool request failed")
+		}
 		return res, out, err
 	}
 }
@@ -186,6 +204,11 @@ func requirePrincipal(ctx context.Context) (auth.Principal, error) {
 	p, ok := auth.FromContext(ctx)
 	if !ok {
 		return auth.Principal{}, errors.New("unauthorized: authenticated firm principal required")
+	}
+	switch p.Role {
+	case "staff", "lawyer", "admin", "consultant":
+	default:
+		return auth.Principal{}, errors.New("forbidden: role not authorized for MCP")
 	}
 	return p, nil
 }

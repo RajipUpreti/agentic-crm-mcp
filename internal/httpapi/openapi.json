@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Mandala CRM API (Phase 1)",
+    "title": "Mandala CRM API (Phase 2)",
     "version": "0.1.0",
-    "description": "Mandala CRM HTTP & Streamable MCP API.\n\n### Phase 1 Synthetic Dev Bearer Tokens (`MANDALA_DEV_MODE=true`)\nClick **Authorize** and paste one of:\n- `dev-legal-staff-token` — Mandala Legal ordinary staff (`CanViewRestricted=false`)\n- `dev-legal-lawyer-token` — Mandala Legal supervising lawyer (`role=lawyer`, `CanViewRestricted=true`, can approve)\n- `dev-consult-staff-token` — Mandala Consultancy ordinary staff\n\n### Seeded Synthetic UUIDs (`go run ./cmd/mandala seed`)\n- Open Task (`MND-TSK-L001`): `01930000-0003-7000-8000-000000000001`\n- Open Matter (`LEG-2026-001`): `01930000-0002-7000-8000-000000000001`\n- Restricted Matter (`LEG-2026-SEC`): `01930000-0002-7000-8000-000000000002`\n- Shared-Number Contact (`Bina Gurung`): `01930000-0001-7000-8000-000000000002`"
+    "description": "Mandala CRM HTTP & Streamable MCP API.\n\n### Phase 2 Synthetic Dev Bearer Tokens (`MANDALA_DEV_MODE=true`)\nClick **Authorize** and paste one of:\n- `dev-legal-staff-token` — Mandala Legal ordinary staff (`CanViewRestricted=false`)\n- `dev-legal-lawyer-token` — Mandala Legal supervising lawyer (`role=lawyer`, `CanViewRestricted=true`, can approve and import)\n- `dev-legal-kiosk-token` — Mandala Legal check-in only; cannot search, list, or transition check-ins\n- `dev-consult-staff-token` — Mandala Consultancy ordinary staff\n- `dev-consult-kiosk-token` — Mandala Consultancy check-in only\n\n### Seeded Synthetic UUIDs (`go run ./cmd/mandala seed`)\n- Open Task (`MND-TSK-L001`): `01930000-0003-7000-8000-000000000001`\n- Open Matter (`LEG-2026-001`): `01930000-0002-7000-8000-000000000001`\n- Restricted Matter (`LEG-2026-SEC`): `01930000-0002-7000-8000-000000000002`\n- Shared-Number Contact (`Bina Gurung`): `01930000-0001-7000-8000-000000000002`"
   },
   "servers": [
     {
@@ -33,7 +33,7 @@
           "passport_number": { "type": "string", "nullable": true },
           "country_of_residence": { "type": "string", "nullable": true, "example": "Australia" },
           "city": { "type": "string", "nullable": true, "example": "Sydney" },
-          "phone_e164": { "type": "string", "nullable": true, "example": "+61491570001" },
+          "phone_e164": { "type": "string", "nullable": true, "pattern": "^\\+[1-9][0-9]{7,14}$", "example": "+61491570001" },
           "phone_verified_at": { "type": "string", "format": "date-time", "nullable": true },
           "phone_verification_source": { "type": "string", "nullable": true },
           "is_shared_number": { "type": "boolean", "default": false },
@@ -68,6 +68,53 @@
             }
           }
         ]
+      },
+      "AgentcisContactImport": {
+        "allOf": [
+          { "$ref": "#/components/schemas/CreateContactRequest" },
+          {
+            "type": "object",
+            "required": ["legacy_agentcis_id"],
+            "properties": {
+              "legacy_agentcis_id": { "type": "integer", "format": "int64", "minimum": 1 }
+            }
+          }
+        ]
+      },
+      "AgentcisContactImportRequest": {
+        "type": "object",
+        "required": ["contacts"],
+        "properties": {
+          "dry_run": { "type": "boolean", "default": false },
+          "contacts": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "items": { "$ref": "#/components/schemas/AgentcisContactImport" }
+          }
+        }
+      },
+      "AgentcisContactImportResponse": {
+        "type": "object",
+        "properties": {
+          "batch_id": { "type": "string", "format": "uuid" },
+          "dry_run": { "type": "boolean" },
+          "created_count": { "type": "integer" },
+          "updated_or_linked_count": { "type": "integer" },
+          "conflict_count": { "type": "integer" },
+          "failed_count": { "type": "integer" },
+          "duration_ms": { "type": "integer", "format": "int64" },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "legacy_agentcis_id": { "type": "integer", "format": "int64" },
+                "outcome": { "type": "string" }
+              }
+            }
+          }
+        }
       },
       "ApproveResponse": {
         "type": "object",
@@ -129,26 +176,60 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["full_name"],
-                "properties": {
-                  "full_name": { "type": "string" },
-                  "aliases": { "type": "array", "items": { "type": "string" } },
-                  "phone_e164": { "type": "string" },
-                  "email": { "type": "string" },
-                  "preferred_channel": { "type": "string", "enum": ["sms", "call", "email"] },
-                  "is_shared_number": { "type": "boolean" },
-                  "custom_fields": { "type": "object" }
-                }
-              }
+              "schema": { "$ref": "#/components/schemas/CreateContactRequest" }
             }
           }
         },
         "responses": {
           "201": { "description": "Contact created" },
           "400": { "description": "Invalid request payload" },
-          "401": { "description": "Unauthorized" }
+          "401": { "description": "Unauthorized" },
+          "500": { "description": "Contact could not be created" }
+        }
+      },
+      "get": {
+        "tags": ["Contacts"],
+        "summary": "Search tenant-scoped contacts",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "q", "in": "query", "schema": { "type": "string", "maxLength": 200 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 } }
+        ],
+        "responses": {
+          "200": { "description": "Matching contacts in the authenticated firm" },
+          "400": { "description": "Invalid search parameters" },
+          "401": { "description": "Unauthorized" },
+          "500": { "description": "Search could not be completed" }
+        }
+      }
+    },
+    "/api/imports/agentcis/contacts": {
+      "post": {
+        "tags": ["Imports"],
+        "summary": "Import or dry-run a batch of Agentcis contacts",
+        "description": "Requires an admin or lawyer bearer principal. Contacts are isolated by firm, keyed by legacy_agentcis_id, and potential phone/email collisions are reported as conflicts rather than merged. Source payloads are stored only in RLS-protected legacy import records.",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AgentcisContactImportRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Batch outcome counts and non-PII per-record results",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AgentcisContactImportResponse" }
+              }
+            }
+          },
+          "400": { "description": "Invalid request or batch size" },
+          "401": { "description": "Unauthorized" },
+          "403": { "description": "Import role required" },
+          "500": { "description": "Import could not be completed" }
         }
       }
     },
@@ -232,7 +313,7 @@
       "post": {
         "tags": ["MCP"],
         "summary": "Streamable HTTP MCP JSON-RPC endpoint",
-        "description": "Official `modelcontextprotocol/go-sdk v1.9.0` Streamable HTTP endpoint.\n\n1. Send `initialize` with header `Accept: application/json, text/event-stream` and copy the returned `Mcp-Session-Id` response header.\n2. Send `notifications/initialized` and `tools/list` / `tools/call` (`list_queue`, `record_call_outcome`, `prepare_callback_draft`, `submit_for_approval`) with `Mcp-Session-Id`.",
+        "description": "Official `modelcontextprotocol/go-sdk v1.9.0` Streamable HTTP endpoint.\n\n1. Send `initialize` with header `Accept: application/json, text/event-stream` and copy the returned `Mcp-Session-Id` response header.\n2. Send `notifications/initialized` and `tools/list` / `tools/call` with `Mcp-Session-Id`. Tools include `list_queue`, `record_call_outcome`, `prepare_callback_draft`, `submit_for_approval`, `list_checkins`, `update_checkin_state`, `search_contacts`, `search_matters`, and `update_task_status`.",
         "security": [{ "BearerAuth": [] }],
         "parameters": [
           {
@@ -409,6 +490,7 @@
       "post": {
         "tags": ["Check-ins"],
         "summary": "Create a client self check-in (in_office or online_waiting)",
+        "description": "Requires a firm-scoped bearer token. A role=kiosk token may create check-ins but cannot list or transition them; kiosk responses omit contact and visitor details.",
         "security": [{ "BearerAuth": [] }],
         "requestBody": {
           "required": true,
@@ -426,7 +508,7 @@
                   "channel_label": { "type": "string" },
                   "appointment_ref": { "type": "string" },
                   "notes": { "type": "string" },
-                  "phone_e164": { "type": "string" },
+                  "phone_e164": { "type": "string", "pattern": "^\\+[1-9][0-9]{7,14}$" },
                   "email": { "type": "string" }
                 }
               }
@@ -436,7 +518,10 @@
         "responses": {
           "201": { "description": "Check-in created" },
           "400": { "description": "Invalid request payload" },
-          "401": { "description": "Unauthorized" }
+          "401": { "description": "Unauthorized" },
+          "403": { "description": "Role or restricted matter access denied" },
+          "404": { "description": "Linked contact or matter not found in the firm" },
+          "500": { "description": "Check-in could not be created" }
         }
       },
       "get": {
@@ -450,7 +535,9 @@
         "responses": {
           "200": { "description": "List of check-ins" },
           "400": { "description": "Invalid filter" },
-          "401": { "description": "Unauthorized" }
+          "401": { "description": "Unauthorized" },
+          "403": { "description": "Staff role required" },
+          "500": { "description": "Check-ins could not be listed" }
         }
       }
     },
@@ -481,7 +568,9 @@
           "200": { "description": "Check-in state updated" },
           "400": { "description": "Invalid request" },
           "401": { "description": "Unauthorized" },
-          "404": { "description": "Check-in not found" }
+          "403": { "description": "Role or restricted matter access denied" },
+          "404": { "description": "Check-in or linked contact not found in the firm" },
+          "500": { "description": "Check-in could not be transitioned" }
         }
       }
     }

@@ -223,13 +223,30 @@ INSERT INTO client_checkins (
 RETURNING *;
 
 -- name: ListActiveClientCheckins :many
+SELECT c.*
+FROM client_checkins c
+WHERE c.firm_id = sqlc.arg(firm_id)
+  AND (
+      sqlc.arg(allow_restricted)::boolean
+      OR c.matter_id IS NULL
+      OR EXISTS (
+          SELECT 1
+          FROM matters m
+          WHERE m.id = c.matter_id
+            AND m.firm_id = c.firm_id
+            AND m.is_restricted = false
+      )
+  )
+  AND (sqlc.narg(mode)::text IS NULL OR c.mode = sqlc.narg(mode)::text)
+  AND (sqlc.narg(state)::text IS NULL OR c.state = sqlc.narg(state)::text)
+ORDER BY c.checked_in_at DESC, c.id DESC
+LIMIT sqlc.arg(limit_rows);
+
+-- name: GetClientCheckinByID :one
 SELECT *
 FROM client_checkins
-WHERE firm_id = $1
-  AND (sqlc.narg(mode)::text IS NULL OR mode = sqlc.narg(mode)::text)
-  AND (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
-ORDER BY checked_in_at DESC, id DESC
-LIMIT $2;
+WHERE id = sqlc.arg(id)
+  AND firm_id = sqlc.arg(firm_id);
 
 -- name: TransitionClientCheckinState :one
 UPDATE client_checkins
@@ -251,3 +268,28 @@ WHERE firm_id = $1
     OR (sqlc.narg(email)::text IS NOT NULL AND lower(email) = lower(sqlc.narg(email)::text))
   )
 LIMIT 5;
+
+-- name: SearchMatters :many
+SELECT id, mandala_id, case_reference, title, stage, service_type, is_restricted
+FROM matters
+WHERE firm_id = sqlc.arg(firm_id)
+  AND (sqlc.arg(allow_restricted)::boolean OR is_restricted = false)
+  AND (
+      sqlc.arg(search_text)::text = ''
+      OR mandala_id ILIKE '%' || sqlc.arg(search_text)::text || '%'
+      OR case_reference ILIKE '%' || sqlc.arg(search_text)::text || '%'
+      OR title ILIKE '%' || sqlc.arg(search_text)::text || '%'
+  )
+ORDER BY case_reference, id
+LIMIT sqlc.arg(limit_rows);
+
+-- name: UpdateTaskStatus :one
+UPDATE tasks
+SET status = sqlc.arg(status),
+    next_action = COALESCE(sqlc.narg(next_action), next_action),
+    waiting_on = COALESCE(sqlc.narg(waiting_on), waiting_on),
+    due_at = COALESCE(sqlc.narg(due_at), due_at),
+    updated_at = now()
+WHERE id = sqlc.arg(id)
+  AND firm_id = sqlc.arg(firm_id)
+RETURNING *;

@@ -13,13 +13,19 @@ import (
 
 type Querier interface {
 	ApproveBoundApproval(ctx context.Context, db DBTX, arg ApproveBoundApprovalParams) (Approval, error)
+	CompleteLegacyImportBatch(ctx context.Context, db DBTX, arg CompleteLegacyImportBatchParams) (LegacyImportBatch, error)
 	ConsumeApproval(ctx context.Context, db DBTX, id uuid.UUID) (Approval, error)
+	CreateAgentcisContact(ctx context.Context, db DBTX, arg CreateAgentcisContactParams) (uuid.UUID, error)
 	CreateApproval(ctx context.Context, db DBTX, arg CreateApprovalParams) (Approval, error)
 	CreateClientCheckin(ctx context.Context, db DBTX, arg CreateClientCheckinParams) (ClientCheckin, error)
 	CreateContact(ctx context.Context, db DBTX, arg CreateContactParams) (Contact, error)
+	CreateLegacyImportBatch(ctx context.Context, db DBTX, arg CreateLegacyImportBatchParams) (LegacyImportBatch, error)
 	CreateMessageDraft(ctx context.Context, db DBTX, arg CreateMessageDraftParams) (Message, error)
+	FindAgentcisContactCollision(ctx context.Context, db DBTX, arg FindAgentcisContactCollisionParams) ([]uuid.UUID, error)
 	FindContactsByPhoneOrEmail(ctx context.Context, db DBTX, arg FindContactsByPhoneOrEmailParams) ([]uuid.UUID, error)
+	GetAgentcisContactID(ctx context.Context, db DBTX, arg GetAgentcisContactIDParams) (uuid.UUID, error)
 	GetApprovalByID(ctx context.Context, db DBTX, id uuid.UUID) (Approval, error)
+	GetClientCheckinByID(ctx context.Context, db DBTX, arg GetClientCheckinByIDParams) (ClientCheckin, error)
 	GetContactByID(ctx context.Context, db DBTX, id uuid.UUID) (Contact, error)
 	GetFirm(ctx context.Context, db DBTX, id uuid.UUID) (Firm, error)
 	GetMatterByID(ctx context.Context, db DBTX, id uuid.UUID) (Matter, error)
@@ -36,10 +42,15 @@ type Querier interface {
 	MarkMessageDispatchResult(ctx context.Context, db DBTX, arg MarkMessageDispatchResultParams) (Message, error)
 	MarkMessagePendingApproval(ctx context.Context, db DBTX, arg MarkMessagePendingApprovalParams) (Message, error)
 	MarkMessageQueued(ctx context.Context, db DBTX, arg MarkMessageQueuedParams) (Message, error)
+	SearchContacts(ctx context.Context, db DBTX, arg SearchContactsParams) ([]SearchContactsRow, error)
+	SearchMatters(ctx context.Context, db DBTX, arg SearchMattersParams) ([]SearchMattersRow, error)
 	TransitionClientCheckinState(ctx context.Context, db DBTX, arg TransitionClientCheckinStateParams) (ClientCheckin, error)
+	UpdateAgentcisContact(ctx context.Context, db DBTX, arg UpdateAgentcisContactParams) (uuid.UUID, error)
 	UpdateMessageDraft(ctx context.Context, db DBTX, arg UpdateMessageDraftParams) (Message, error)
 	UpdateTaskAfterCall(ctx context.Context, db DBTX, arg UpdateTaskAfterCallParams) (Task, error)
+	UpdateTaskStatus(ctx context.Context, db DBTX, arg UpdateTaskStatusParams) (Task, error)
 	UpsertFirm(ctx context.Context, db DBTX, arg UpsertFirmParams) (Firm, error)
+	UpsertLegacyImportRecord(ctx context.Context, db DBTX, arg UpsertLegacyImportRecordParams) error
 }
 
 var _ Querier = (*Queries)(nil)

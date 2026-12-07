@@ -88,6 +88,10 @@ type Metrics struct {
 	SMSUnknownReconciledTotal  prometheus.Counter
 
 	CheckinsTotal *prometheus.CounterVec
+
+	ImportBatchesTotal         *prometheus.CounterVec
+	ImportBatchDurationSeconds *prometheus.HistogramVec
+	ImportRecordsTotal         *prometheus.CounterVec
 }
 
 // NewMetrics creates a Metrics instance with its own isolated Prometheus registry.
@@ -140,6 +144,19 @@ func NewMetrics(pool *pgxpool.Pool) *Metrics {
 			Name: "mandala_checkins_total",
 			Help: "Total client check-in operations, partitioned by mode and outcome.",
 		}, []string{"mode", "outcome"}),
+		ImportBatchesTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mandala_import_batches_total",
+			Help: "Completed import batches, partitioned by source system and dry-run mode.",
+		}, []string{"source_system", "dry_run"}),
+		ImportBatchDurationSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "mandala_import_batch_duration_seconds",
+			Help:    "Import batch processing duration in seconds.",
+			Buckets: prometheus.DefBuckets,
+		}, []string{"source_system", "dry_run"}),
+		ImportRecordsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mandala_import_records_total",
+			Help: "Import records processed, partitioned by source system and outcome.",
+		}, []string{"source_system", "outcome"}),
 	}
 
 	reg.MustRegister(
@@ -152,6 +169,9 @@ func NewMetrics(pool *pgxpool.Pool) *Metrics {
 		m.SMSReceiptsTotal,
 		m.SMSUnknownReconciledTotal,
 		m.CheckinsTotal,
+		m.ImportBatchesTotal,
+		m.ImportBatchDurationSeconds,
+		m.ImportRecordsTotal,
 	)
 
 	if pool != nil {

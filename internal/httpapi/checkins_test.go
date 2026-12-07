@@ -27,6 +27,11 @@ func TestCheckins_AuthValidationAndOpenAPI(t *testing.T) {
 			Actor:  "reception@mandala.example",
 			Role:   "staff",
 		},
+		"kiosk-token": {
+			FirmID: firmID,
+			Actor:  "kiosk:reception",
+			Role:   "kiosk",
+		},
 	})
 
 	mux := NewMux(nil, store, nil, nil, nil, WithObservability(metrics, logger))
@@ -48,6 +53,22 @@ func TestCheckins_AuthValidationAndOpenAPI(t *testing.T) {
 			t.Fatalf("unauthenticated %s %s status = %d, want 401", tc.method, tc.path, rec.Code)
 		}
 	}
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/checkins", ""},
+		{http.MethodPost, "/api/checkins/01930000-0001-7000-8000-000000000001/state", `{"state":"in_session"}`},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer kiosk-token")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("kiosk %s %s status = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
 
 	// 2. Authenticated validation errors -> 400.
 	for _, tc := range []struct {
@@ -58,6 +79,7 @@ func TestCheckins_AuthValidationAndOpenAPI(t *testing.T) {
 		{http.MethodPost, "/api/checkins", `{"mode":"invalid","visitor_name":"Jane"}`},
 		{http.MethodPost, "/api/checkins", `{"mode":"in_office","visitor_name":"-"}`},
 		{http.MethodPost, "/api/checkins", `{"mode":"online_waiting","visitor_name":"Jane","contact_id":"bad-uuid"}`},
+		{http.MethodPost, "/api/checkins", `{"mode":"in_office","visitor_name":"Jane","phone_e164":"0400000001"}`},
 		{http.MethodGet, "/api/checkins?mode=bad", ""},
 		{http.MethodGet, "/api/checkins?state=bad", ""},
 		{http.MethodPost, "/api/checkins/not-a-uuid/state", `{"state":"in_session"}`},

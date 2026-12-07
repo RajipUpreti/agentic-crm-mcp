@@ -3,7 +3,9 @@ package seed
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,10 +28,16 @@ func LoadTokenStoreFromEnv() (*auth.TokenStore, error) {
 		if err := json.Unmarshal([]byte(raw), &entries); err != nil {
 			return nil, err
 		}
+		if entries == nil {
+			entries = make(map[string]auth.Principal)
+		}
+		if err := addMetricsToken(entries); err != nil {
+			return nil, err
+		}
 		return auth.NewTokenStore(entries), nil
 	}
 	if os.Getenv("MANDALA_DEV_MODE") == "true" {
-		return auth.NewTokenStore(map[string]auth.Principal{
+		entries := map[string]auth.Principal{
 			"dev-legal-staff-token": {
 				FirmID:            LegalFirmID,
 				Actor:             "staff:legal_1",
@@ -48,9 +56,46 @@ func LoadTokenStoreFromEnv() (*auth.TokenStore, error) {
 				Role:              "staff",
 				CanViewRestricted: false,
 			},
-		}), nil
+			"dev-legal-kiosk-token": {
+				FirmID: LegalFirmID,
+				Actor:  "kiosk:legal_reception",
+				Role:   "kiosk",
+			},
+			"dev-consult-kiosk-token": {
+				FirmID: ConsultFirmID,
+				Actor:  "kiosk:consult_reception",
+				Role:   "kiosk",
+			},
+		}
+		if err := addMetricsToken(entries); err != nil {
+			return nil, err
+		}
+		return auth.NewTokenStore(entries), nil
 	}
-	return auth.NewTokenStore(nil), nil
+	entries := make(map[string]auth.Principal)
+	if err := addMetricsToken(entries); err != nil {
+		return nil, err
+	}
+	return auth.NewTokenStore(entries), nil
+}
+
+func addMetricsToken(entries map[string]auth.Principal) error {
+	token := strings.TrimSpace(os.Getenv("PROMETHEUS_BEARER_TOKEN"))
+	if token == "" {
+		return nil
+	}
+	if token == "dev-prometheus-token" && os.Getenv("MANDALA_DEV_MODE") != "true" {
+		return errors.New("dev Prometheus bearer token cannot be used when MANDALA_DEV_MODE is disabled")
+	}
+	if existing, ok := entries[token]; ok && (existing.Role != "metrics" || existing.FirmID != LegalFirmID) {
+		return errors.New("PROMETHEUS_BEARER_TOKEN conflicts with an existing application token")
+	}
+	entries[token] = auth.Principal{
+		FirmID: LegalFirmID,
+		Actor:  "system:prometheus",
+		Role:   "metrics",
+	}
+	return nil
 }
 
 // ApplySynthetic inserts idempotent synthetic Phase 1 records across Mandala Legal and Mandala Consultancy.

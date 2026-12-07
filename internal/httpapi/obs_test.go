@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -40,7 +39,14 @@ func TestObservability_RequestIDAndFlusher(t *testing.T) {
 		flusher.Flush()
 	})
 
-	mux := NewMux(nil, nil, nil, nil, sseHandler, WithObservability(metrics, logger))
+	store := auth.NewTokenStore(map[string]auth.Principal{
+		"staff-token": {
+			FirmID: uuid.MustParse("01930000-0001-7000-8000-000000000001"),
+			Actor:  "staff:test",
+			Role:   "staff",
+		},
+	})
+	mux := NewMux(nil, store, nil, nil, sseHandler, WithObservability(metrics, logger))
 
 	// 1. Generated X-Request-Id when omitted.
 	req1 := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -55,6 +61,7 @@ func TestObservability_RequestIDAndFlusher(t *testing.T) {
 
 	// 2. Propagated X-Request-Id and preserved http.Flusher on /mcp.
 	req2 := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	req2.Header.Set("Authorization", "Bearer staff-token")
 	req2.Header.Set("X-Request-Id", "req-custom-123")
 	rec2 := &flushableRecorder{ResponseRecorder: httptest.NewRecorder()}
 	mux.ServeHTTP(rec2, req2)
@@ -81,6 +88,11 @@ func TestObservability_MetricsEndpointAndNoPIIInLogs(t *testing.T) {
 			Actor:  "lawyer@mandala.example",
 			Role:   "lawyer",
 		},
+		"metrics-token": {
+			FirmID: firmID,
+			Actor:  "system:prometheus",
+			Role:   "metrics",
+		},
 	})
 
 	// Simulate MCP and SMS metric increments.
@@ -88,6 +100,9 @@ func TestObservability_MetricsEndpointAndNoPIIInLogs(t *testing.T) {
 	metrics.SMSDispatchesTotal.WithLabelValues("synthetic", "sent").Inc()
 	metrics.SMSReceiptsTotal.WithLabelValues("delivered", "delivered").Inc()
 	metrics.SMSUnknownReconciledTotal.Add(1)
+	metrics.ImportBatchesTotal.WithLabelValues("agentcis", "false").Inc()
+	metrics.ImportBatchDurationSeconds.WithLabelValues("agentcis", "false").Observe(0.25)
+	metrics.ImportRecordsTotal.WithLabelValues("agentcis", "created").Inc()
 
 	// Simulate a request carrying sensitive fields in query/body that must never be logged.
 	sensitivePhone := "+61412345678"
@@ -122,7 +137,7 @@ func TestObservability_MetricsEndpointAndNoPIIInLogs(t *testing.T) {
 
 	// Authenticated /metrics must expose all custom metric families.
 	authReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	authReq.Header.Set("Authorization", "Bearer test-token")
+	authReq.Header.Set("Authorization", "Bearer metrics-token")
 	authRec := httptest.NewRecorder()
 	mux.ServeHTTP(authRec, authReq)
 	if authRec.Code != http.StatusOK {
@@ -135,10 +150,26 @@ func TestObservability_MetricsEndpointAndNoPIIInLogs(t *testing.T) {
 		"mandala_sms_dispatches_total",
 		"mandala_sms_receipts_total",
 		"mandala_sms_unknown_reconciled_total",
+		"mandala_import_batches_total",
+		"mandala_import_batch_duration_seconds",
+		"mandala_import_records_total",
 	} {
 		if !strings.Contains(body, metricName) {
 			t.Fatalf("GET /metrics missing %q", metricName)
 		}
+	}
+	for _, pii := range []string{sensitivePhone, sensitiveBody, "secret@example.test"} {
+		if strings.Contains(body, pii) {
+			t.Fatalf("metrics leaked PII %q", pii)
+		}
+	}
+
+	restrictedReq := httptest.NewRequest(http.MethodGet, "/api/contacts", nil)
+	restrictedReq.Header.Set("Authorization", "Bearer metrics-token")
+	restrictedRec := httptest.NewRecorder()
+	mux.ServeHTTP(restrictedRec, restrictedReq)
+	if restrictedRec.Code != http.StatusForbidden {
+		t.Fatalf("metrics principal GET /api/contacts status = %d, want 403", restrictedRec.Code)
 	}
 
 	logs := logBuf.String()
@@ -154,5 +185,4 @@ func TestObservability_MetricsEndpointAndNoPIIInLogs(t *testing.T) {
 	if !strings.Contains(logs, firmID.String()) {
 		t.Fatal("logs missing firm_id")
 	}
-	_ = context.Background()
 }

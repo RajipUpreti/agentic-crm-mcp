@@ -70,21 +70,42 @@ func NewMux(
 		_, _ = w.Write([]byte("welcome to CRM api"))
 	})
 	mux.Handle("GET /healthz", healthzHandler(pool))
-	mux.Handle("GET /metrics", auth.Middleware(tokenStore, cfg.metrics.Handler()))
+	mux.Handle("GET /metrics", roleMiddleware(tokenStore, cfg.metrics.Handler(), "staff", "lawyer", "admin", "consultant", "metrics"))
 	if mcpHandler != nil {
-		mux.Handle("/mcp", mcpHandler)
+		mux.Handle("/mcp", roleMiddleware(tokenStore, mcpHandler, "staff", "lawyer", "admin", "consultant"))
 	}
 
-	mux.Handle("POST /api/approvals/{id}/approve", auth.Middleware(tokenStore, approveHandler(pool, riverClient, cfg.smsQueue)))
-	mux.Handle("POST /webhooks/sms/receipt", auth.Middleware(tokenStore, smsReceiptHandler(pool, cfg.metrics, cfg.logger)))
-	mux.Handle("POST /api/sms/reconcile-unknown", auth.Middleware(tokenStore, reconcileUnknownHandler(pool, smsSender, cfg.metrics, cfg.logger)))
-	mux.Handle("POST /api/contacts", auth.Middleware(tokenStore, createContactHandler(pool, cfg.logger)))
+	mux.Handle("POST /api/approvals/{id}/approve", auth.Middleware(tokenStore, approveHandler(pool, riverClient, cfg.smsQueue, cfg.logger)))
+	mux.Handle("POST /webhooks/sms/receipt", roleMiddleware(tokenStore, smsReceiptHandler(pool, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant", "system"))
+	mux.Handle("POST /api/sms/reconcile-unknown", roleMiddleware(tokenStore, reconcileUnknownHandler(pool, smsSender, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))
+	mux.Handle("POST /api/contacts", roleMiddleware(tokenStore, createContactHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
+	mux.Handle("GET /api/contacts", roleMiddleware(tokenStore, searchContactsHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
+	mux.Handle("POST /api/imports/agentcis/contacts", auth.Middleware(tokenStore, agentcisImportHandler(pool, cfg.metrics, cfg.logger)))
 	mux.Handle("POST /api/checkins", auth.Middleware(tokenStore, createCheckinHandler(pool, cfg.metrics, cfg.logger)))
-	mux.Handle("GET /api/checkins", auth.Middleware(tokenStore, listCheckinsHandler(pool, cfg.logger)))
-	mux.Handle("POST /api/checkins/{id}/state", auth.Middleware(tokenStore, transitionCheckinStateHandler(pool, cfg.metrics, cfg.logger)))
+	mux.Handle("GET /api/checkins", roleMiddleware(tokenStore, listCheckinsHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
+	mux.Handle("POST /api/checkins/{id}/state", roleMiddleware(tokenStore, transitionCheckinStateHandler(pool, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))
 	registerSwaggerRoutes(mux)
 
 	return observabilityMiddleware(cfg.metrics, cfg.logger, cfg.tracer, mux)
+}
+
+func roleMiddleware(store *auth.TokenStore, next http.Handler, roles ...string) http.Handler {
+	allowed := make(map[string]struct{}, len(roles))
+	for _, role := range roles {
+		allowed[role] = struct{}{}
+	}
+	return auth.Middleware(store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := auth.FromContext(r.Context())
+		if !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if _, ok := allowed[p.Role]; !ok {
+			http.Error(w, "forbidden: role not authorized", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
 }
 
 type approveResponse struct {
@@ -95,7 +116,7 @@ type approveResponse struct {
 	State        string `json:"state"`
 }
 
-func approveHandler(pool *pgxpool.Pool, riverClient *river.Client[pgx.Tx], smsQueue string) http.Handler {
+func approveHandler(pool *pgxpool.Pool, riverClient *river.Client[pgx.Tx], smsQueue string, logger *slog.Logger) http.Handler {
 	queries := sqlc.New()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := auth.FromContext(r.Context())
@@ -174,7 +195,9 @@ func approveHandler(pool *pgxpool.Pool, riverClient *river.Client[pgx.Tx], smsQu
 				http.Error(w, "approval not found or no longer pending", http.StatusConflict)
 				return
 			}
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			attrs := append([]any{"firm_id", p.FirmID.String(), "approval_id", approvalID.String()}, obs.PgErrorAttrs(err)...)
+			obs.LoggerFromContext(r.Context(), logger).Error("approve outbound action failed", attrs...)
+			http.Error(w, "failed to approve outbound action", http.StatusInternalServerError)
 			return
 		}
 
@@ -205,7 +228,13 @@ func smsReceiptHandler(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog.Lo
 
 		msg, err := outbox.ReconcileReceiptWithObs(r.Context(), pool, p.FirmID, body.ProviderMessageID, body.Status, p.Actor, metrics, logger)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+			if errors.Is(err, pgx.ErrNoRows) {
+				http.Error(w, "SMS message not found", http.StatusNotFound)
+				return
+			}
+			attrs := append([]any{"firm_id", p.FirmID.String(), "provider_message_id", body.ProviderMessageID}, obs.PgErrorAttrs(err)...)
+			obs.LoggerFromContext(r.Context(), logger).Warn("SMS receipt reconciliation failed", attrs...)
+			http.Error(w, "failed to reconcile SMS receipt", http.StatusInternalServerError)
 			return
 		}
 
@@ -226,7 +255,9 @@ func reconcileUnknownHandler(pool *pgxpool.Pool, sender sms.Sender, metrics *obs
 		}
 		resolved, err := outbox.ReconcileUnknownMessagesWithObs(r.Context(), pool, p.FirmID, sender, p.Actor, metrics, logger)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			attrs := append([]any{"firm_id", p.FirmID.String()}, obs.PgErrorAttrs(err)...)
+			obs.LoggerFromContext(r.Context(), logger).Error("unknown SMS reconciliation failed", attrs...)
+			http.Error(w, "failed to reconcile unknown SMS messages", http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"resolved_count": resolved})
@@ -237,16 +268,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-type createContactRequest struct {
-	FullName         string          `json:"full_name"`
-	Aliases          []string        `json:"aliases"`
-	PhoneE164        string          `json:"phone_e164"`
-	Email            string          `json:"email"`
-	PreferredChannel string          `json:"preferred_channel"`
-	IsSharedNumber   bool            `json:"is_shared_number"`
-	CustomFields     json.RawMessage `json:"custom_fields"`
 }
 
 type createContactResponse struct {
@@ -266,60 +287,19 @@ func createContactHandler(pool *pgxpool.Pool, logger *slog.Logger) http.Handler 
 			return
 		}
 
-		var req createContactRequest
+		var req CreateContactRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 			http.Error(w, "invalid json body", http.StatusBadRequest)
 			return
 		}
-		if strings.TrimSpace(req.FullName) == "" {
-			http.Error(w, "full_name is required", http.StatusBadRequest)
+		mapped, err := mapContactFields(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
-		}
-		var prefChannel pgtype.Text
-		if ch := strings.TrimSpace(req.PreferredChannel); ch != "" {
-			switch ch {
-			case "sms", "call", "email":
-				prefChannel = pgtype.Text{String: ch, Valid: true}
-			default:
-				http.Error(w, "preferred_channel must be sms, call, or email", http.StatusBadRequest)
-				return
-			}
-		}
-
-		customFields := []byte("{}")
-		if len(req.CustomFields) > 0 {
-			if !json.Valid(req.CustomFields) {
-				http.Error(w, "custom_fields must be valid json", http.StatusBadRequest)
-				return
-			}
-			customFields = req.CustomFields
-		}
-
-		aliases := req.Aliases
-		if aliases == nil {
-			aliases = []string{}
-		}
-
-		var phone pgtype.Text
-		if s := strings.TrimSpace(req.PhoneE164); s != "" {
-			phone = pgtype.Text{String: s, Valid: true}
-		}
-		var email pgtype.Text
-		if s := strings.TrimSpace(req.Email); s != "" {
-			email = pgtype.Text{String: s, Valid: true}
 		}
 
 		resp, err := db.RunInTxWithResult(r.Context(), pool, p.FirmID, func(ctx context.Context, tx pgx.Tx) (createContactResponse, error) {
-			contact, err := queries.CreateContact(ctx, tx, sqlc.CreateContactParams{
-				FirmID:           p.FirmID,
-				FullName:         strings.TrimSpace(req.FullName),
-				Aliases:          aliases,
-				PhoneE164:        phone,
-				Email:            email,
-				PreferredChannel: prefChannel,
-				IsSharedNumber:   req.IsSharedNumber,
-				CustomFields:     customFields,
-			})
+			contact, err := queries.CreateContact(ctx, tx, createContactParams(p.FirmID, mapped))
 			if err != nil {
 				return createContactResponse{}, fmt.Errorf("create contact: %w", err)
 			}

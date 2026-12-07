@@ -7,47 +7,315 @@ package sqlc
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const completeLegacyImportBatch = `-- name: CompleteLegacyImportBatch :one
+UPDATE legacy_import_batches
+SET status = 'completed',
+    created_count = $1,
+    updated_or_linked_count = $2,
+    conflict_count = $3,
+    failed_count = $4,
+    duration_ms = $5,
+    completed_at = now()
+WHERE id = $6
+  AND firm_id = $7
+RETURNING id, firm_id, source_system, dry_run, status, created_count, updated_or_linked_count, conflict_count, failed_count, duration_ms, created_by, created_at, completed_at
+`
+
+type CompleteLegacyImportBatchParams struct {
+	CreatedCount         int32     `json:"created_count"`
+	UpdatedOrLinkedCount int32     `json:"updated_or_linked_count"`
+	ConflictCount        int32     `json:"conflict_count"`
+	FailedCount          int32     `json:"failed_count"`
+	DurationMs           int64     `json:"duration_ms"`
+	ID                   uuid.UUID `json:"id"`
+	FirmID               uuid.UUID `json:"firm_id"`
+}
+
+func (q *Queries) CompleteLegacyImportBatch(ctx context.Context, db DBTX, arg CompleteLegacyImportBatchParams) (LegacyImportBatch, error) {
+	row := db.QueryRow(ctx, completeLegacyImportBatch,
+		arg.CreatedCount,
+		arg.UpdatedOrLinkedCount,
+		arg.ConflictCount,
+		arg.FailedCount,
+		arg.DurationMs,
+		arg.ID,
+		arg.FirmID,
+	)
+	var i LegacyImportBatch
+	err := row.Scan(
+		&i.ID,
+		&i.FirmID,
+		&i.SourceSystem,
+		&i.DryRun,
+		&i.Status,
+		&i.CreatedCount,
+		&i.UpdatedOrLinkedCount,
+		&i.ConflictCount,
+		&i.FailedCount,
+		&i.DurationMs,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.CompletedAt,
+	)
+	return i, err
+}
+
+const createAgentcisContact = `-- name: CreateAgentcisContact :one
+INSERT INTO contacts (
+    firm_id,
+    legacy_agentcis_id,
+    office_name,
+    full_name,
+    aliases,
+    dob,
+    gender,
+    country_of_passport,
+    passport_number,
+    country_of_residence,
+    city,
+    phone_e164,
+    phone_verified_at,
+    phone_verification_source,
+    is_shared_number,
+    email,
+    secondary_email,
+    preferred_channel,
+    safe_contact_notes,
+    status,
+    source_title,
+    sub_agent_name,
+    tags,
+    interested_services,
+    education_degree_levels,
+    preferred_intake,
+    client_portal_status,
+    custom_fields
+) VALUES (
+    $1,
+    $2,
+    $3,
+    $4,
+    $5,
+    $6,
+    $7,
+    $8,
+    $9,
+    $10,
+    $11,
+    $12,
+    $13,
+    $14,
+    $15,
+    $16,
+    $17,
+    $18,
+    $19,
+    $20,
+    $21,
+    $22,
+    $23,
+    $24,
+    $25,
+    $26,
+    $27,
+    $28
+)
+ON CONFLICT (firm_id, legacy_agentcis_id) WHERE legacy_agentcis_id IS NOT NULL DO NOTHING
+RETURNING id
+`
+
+type CreateAgentcisContactParams struct {
+	FirmID                  uuid.UUID   `json:"firm_id"`
+	LegacyAgentcisID        pgtype.Int8 `json:"legacy_agentcis_id"`
+	OfficeName              pgtype.Text `json:"office_name"`
+	FullName                string      `json:"full_name"`
+	Aliases                 []string    `json:"aliases"`
+	Dob                     pgtype.Date `json:"dob"`
+	Gender                  pgtype.Text `json:"gender"`
+	CountryOfPassport       pgtype.Text `json:"country_of_passport"`
+	PassportNumber          pgtype.Text `json:"passport_number"`
+	CountryOfResidence      pgtype.Text `json:"country_of_residence"`
+	City                    pgtype.Text `json:"city"`
+	PhoneE164               pgtype.Text `json:"phone_e164"`
+	PhoneVerifiedAt         *time.Time  `json:"phone_verified_at"`
+	PhoneVerificationSource pgtype.Text `json:"phone_verification_source"`
+	IsSharedNumber          bool        `json:"is_shared_number"`
+	Email                   pgtype.Text `json:"email"`
+	SecondaryEmail          pgtype.Text `json:"secondary_email"`
+	PreferredChannel        pgtype.Text `json:"preferred_channel"`
+	SafeContactNotes        pgtype.Text `json:"safe_contact_notes"`
+	Status                  string      `json:"status"`
+	SourceTitle             pgtype.Text `json:"source_title"`
+	SubAgentName            pgtype.Text `json:"sub_agent_name"`
+	Tags                    []string    `json:"tags"`
+	InterestedServices      []string    `json:"interested_services"`
+	EducationDegreeLevels   []string    `json:"education_degree_levels"`
+	PreferredIntake         pgtype.Text `json:"preferred_intake"`
+	ClientPortalStatus      pgtype.Text `json:"client_portal_status"`
+	CustomFields            []byte      `json:"custom_fields"`
+}
+
+func (q *Queries) CreateAgentcisContact(ctx context.Context, db DBTX, arg CreateAgentcisContactParams) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, createAgentcisContact,
+		arg.FirmID,
+		arg.LegacyAgentcisID,
+		arg.OfficeName,
+		arg.FullName,
+		arg.Aliases,
+		arg.Dob,
+		arg.Gender,
+		arg.CountryOfPassport,
+		arg.PassportNumber,
+		arg.CountryOfResidence,
+		arg.City,
+		arg.PhoneE164,
+		arg.PhoneVerifiedAt,
+		arg.PhoneVerificationSource,
+		arg.IsSharedNumber,
+		arg.Email,
+		arg.SecondaryEmail,
+		arg.PreferredChannel,
+		arg.SafeContactNotes,
+		arg.Status,
+		arg.SourceTitle,
+		arg.SubAgentName,
+		arg.Tags,
+		arg.InterestedServices,
+		arg.EducationDegreeLevels,
+		arg.PreferredIntake,
+		arg.ClientPortalStatus,
+		arg.CustomFields,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const createContact = `-- name: CreateContact :one
 INSERT INTO contacts (
     firm_id,
+    office_name,
     full_name,
     aliases,
+    dob,
+    gender,
+    country_of_passport,
+    passport_number,
+    country_of_residence,
+    city,
     phone_e164,
-    email,
-    preferred_channel,
+    phone_verified_at,
+    phone_verification_source,
     is_shared_number,
+    email,
+    secondary_email,
+    preferred_channel,
+    safe_contact_notes,
+    status,
+    source_title,
+    sub_agent_name,
+    tags,
+    interested_services,
+    education_degree_levels,
+    preferred_intake,
+    client_portal_status,
     custom_fields
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8
+    $1,
+    $2,
+    $3,
+    COALESCE($4, '{}'::text[]),
+    $5,
+    $6,
+    $7,
+    $8,
+    $9,
+    $10,
+    $11,
+    $12,
+    $13,
+    $14,
+    $15,
+    $16,
+    $17,
+    $18,
+    COALESCE(NULLIF($19, ''), 'Lead'),
+    $20,
+    $21,
+    COALESCE($22, '{}'::text[]),
+    COALESCE($23, '{}'::text[]),
+    COALESCE($24, '{}'::text[]),
+    $25,
+    $26,
+    $27
 )
 RETURNING id, firm_id, office_name, legacy_agentcis_id, legacy_internal_id, client_identifier, full_name, aliases, dob, gender, country_of_passport, passport_number, country_of_residence, city, phone_e164, phone_verified_at, phone_verification_source, is_shared_number, email, secondary_email, preferred_channel, safe_contact_notes, status, source_title, sub_agent_name, assignee_id, tags, interested_services, education_degree_levels, preferred_intake, lost_reason_id, lost_reason_title, client_portal_status, legacy_visa_expiry_date, custom_fields, version, created_at, updated_at
 `
 
 type CreateContactParams struct {
-	FirmID           uuid.UUID   `json:"firm_id"`
-	FullName         string      `json:"full_name"`
-	Aliases          []string    `json:"aliases"`
-	PhoneE164        pgtype.Text `json:"phone_e164"`
-	Email            pgtype.Text `json:"email"`
-	PreferredChannel pgtype.Text `json:"preferred_channel"`
-	IsSharedNumber   bool        `json:"is_shared_number"`
-	CustomFields     []byte      `json:"custom_fields"`
+	FirmID                  uuid.UUID   `json:"firm_id"`
+	OfficeName              pgtype.Text `json:"office_name"`
+	FullName                string      `json:"full_name"`
+	Aliases                 interface{} `json:"aliases"`
+	Dob                     pgtype.Date `json:"dob"`
+	Gender                  pgtype.Text `json:"gender"`
+	CountryOfPassport       pgtype.Text `json:"country_of_passport"`
+	PassportNumber          pgtype.Text `json:"passport_number"`
+	CountryOfResidence      pgtype.Text `json:"country_of_residence"`
+	City                    pgtype.Text `json:"city"`
+	PhoneE164               pgtype.Text `json:"phone_e164"`
+	PhoneVerifiedAt         *time.Time  `json:"phone_verified_at"`
+	PhoneVerificationSource pgtype.Text `json:"phone_verification_source"`
+	IsSharedNumber          bool        `json:"is_shared_number"`
+	Email                   pgtype.Text `json:"email"`
+	SecondaryEmail          pgtype.Text `json:"secondary_email"`
+	PreferredChannel        pgtype.Text `json:"preferred_channel"`
+	SafeContactNotes        pgtype.Text `json:"safe_contact_notes"`
+	Status                  interface{} `json:"status"`
+	SourceTitle             pgtype.Text `json:"source_title"`
+	SubAgentName            pgtype.Text `json:"sub_agent_name"`
+	Tags                    interface{} `json:"tags"`
+	InterestedServices      interface{} `json:"interested_services"`
+	EducationDegreeLevels   interface{} `json:"education_degree_levels"`
+	PreferredIntake         pgtype.Text `json:"preferred_intake"`
+	ClientPortalStatus      pgtype.Text `json:"client_portal_status"`
+	CustomFields            []byte      `json:"custom_fields"`
 }
 
 func (q *Queries) CreateContact(ctx context.Context, db DBTX, arg CreateContactParams) (Contact, error) {
 	row := db.QueryRow(ctx, createContact,
 		arg.FirmID,
+		arg.OfficeName,
 		arg.FullName,
 		arg.Aliases,
+		arg.Dob,
+		arg.Gender,
+		arg.CountryOfPassport,
+		arg.PassportNumber,
+		arg.CountryOfResidence,
+		arg.City,
 		arg.PhoneE164,
-		arg.Email,
-		arg.PreferredChannel,
+		arg.PhoneVerifiedAt,
+		arg.PhoneVerificationSource,
 		arg.IsSharedNumber,
+		arg.Email,
+		arg.SecondaryEmail,
+		arg.PreferredChannel,
+		arg.SafeContactNotes,
+		arg.Status,
+		arg.SourceTitle,
+		arg.SubAgentName,
+		arg.Tags,
+		arg.InterestedServices,
+		arg.EducationDegreeLevels,
+		arg.PreferredIntake,
+		arg.ClientPortalStatus,
 		arg.CustomFields,
 	)
 	var i Contact
@@ -92,6 +360,108 @@ func (q *Queries) CreateContact(ctx context.Context, db DBTX, arg CreateContactP
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const createLegacyImportBatch = `-- name: CreateLegacyImportBatch :one
+INSERT INTO legacy_import_batches (firm_id, source_system, dry_run, created_by)
+VALUES ($1, $2, $3, $4)
+RETURNING id, firm_id, source_system, dry_run, status, created_count, updated_or_linked_count, conflict_count, failed_count, duration_ms, created_by, created_at, completed_at
+`
+
+type CreateLegacyImportBatchParams struct {
+	FirmID       uuid.UUID `json:"firm_id"`
+	SourceSystem string    `json:"source_system"`
+	DryRun       bool      `json:"dry_run"`
+	CreatedBy    string    `json:"created_by"`
+}
+
+func (q *Queries) CreateLegacyImportBatch(ctx context.Context, db DBTX, arg CreateLegacyImportBatchParams) (LegacyImportBatch, error) {
+	row := db.QueryRow(ctx, createLegacyImportBatch,
+		arg.FirmID,
+		arg.SourceSystem,
+		arg.DryRun,
+		arg.CreatedBy,
+	)
+	var i LegacyImportBatch
+	err := row.Scan(
+		&i.ID,
+		&i.FirmID,
+		&i.SourceSystem,
+		&i.DryRun,
+		&i.Status,
+		&i.CreatedCount,
+		&i.UpdatedOrLinkedCount,
+		&i.ConflictCount,
+		&i.FailedCount,
+		&i.DurationMs,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.CompletedAt,
+	)
+	return i, err
+}
+
+const findAgentcisContactCollision = `-- name: FindAgentcisContactCollision :many
+SELECT id
+FROM contacts
+WHERE firm_id = $1
+  AND legacy_agentcis_id IS DISTINCT FROM $2
+  AND (
+      ($3::text IS NOT NULL AND phone_e164 = $3::text)
+      OR ($4::text IS NOT NULL AND lower(email) = lower($4::text))
+  )
+LIMIT 2
+`
+
+type FindAgentcisContactCollisionParams struct {
+	FirmID           uuid.UUID   `json:"firm_id"`
+	LegacyAgentcisID pgtype.Int8 `json:"legacy_agentcis_id"`
+	PhoneE164        pgtype.Text `json:"phone_e164"`
+	Email            pgtype.Text `json:"email"`
+}
+
+func (q *Queries) FindAgentcisContactCollision(ctx context.Context, db DBTX, arg FindAgentcisContactCollisionParams) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, findAgentcisContactCollision,
+		arg.FirmID,
+		arg.LegacyAgentcisID,
+		arg.PhoneE164,
+		arg.Email,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getAgentcisContactID = `-- name: GetAgentcisContactID :one
+SELECT id
+FROM contacts
+WHERE firm_id = $1
+  AND legacy_agentcis_id = $2
+`
+
+type GetAgentcisContactIDParams struct {
+	FirmID           uuid.UUID   `json:"firm_id"`
+	LegacyAgentcisID pgtype.Int8 `json:"legacy_agentcis_id"`
+}
+
+func (q *Queries) GetAgentcisContactID(ctx context.Context, db DBTX, arg GetAgentcisContactIDParams) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, getAgentcisContactID, arg.FirmID, arg.LegacyAgentcisID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getFirm = `-- name: GetFirm :one
@@ -176,4 +546,206 @@ func (q *Queries) ListContacts(ctx context.Context, db DBTX) ([]Contact, error) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const searchContacts = `-- name: SearchContacts :many
+SELECT id, firm_id, full_name, phone_e164, email, is_shared_number, preferred_channel
+FROM contacts
+WHERE firm_id = $1
+  AND (
+      $2::text = ''
+      OR full_name ILIKE '%' || $2::text || '%'
+      OR COALESCE(phone_e164, '') ILIKE '%' || $2::text || '%'
+      OR COALESCE(email, '') ILIKE '%' || $2::text || '%'
+  )
+ORDER BY full_name, id
+LIMIT $3
+`
+
+type SearchContactsParams struct {
+	FirmID     uuid.UUID `json:"firm_id"`
+	SearchText string    `json:"search_text"`
+	LimitRows  int32     `json:"limit_rows"`
+}
+
+type SearchContactsRow struct {
+	ID               uuid.UUID   `json:"id"`
+	FirmID           uuid.UUID   `json:"firm_id"`
+	FullName         string      `json:"full_name"`
+	PhoneE164        pgtype.Text `json:"phone_e164"`
+	Email            pgtype.Text `json:"email"`
+	IsSharedNumber   bool        `json:"is_shared_number"`
+	PreferredChannel pgtype.Text `json:"preferred_channel"`
+}
+
+func (q *Queries) SearchContacts(ctx context.Context, db DBTX, arg SearchContactsParams) ([]SearchContactsRow, error) {
+	rows, err := db.Query(ctx, searchContacts, arg.FirmID, arg.SearchText, arg.LimitRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SearchContactsRow{}
+	for rows.Next() {
+		var i SearchContactsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FirmID,
+			&i.FullName,
+			&i.PhoneE164,
+			&i.Email,
+			&i.IsSharedNumber,
+			&i.PreferredChannel,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateAgentcisContact = `-- name: UpdateAgentcisContact :one
+UPDATE contacts
+SET office_name = $1,
+    full_name = $2,
+    aliases = $3,
+    dob = $4,
+    gender = $5,
+    country_of_passport = $6,
+    passport_number = $7,
+    country_of_residence = $8,
+    city = $9,
+    phone_e164 = $10,
+    phone_verified_at = $11,
+    phone_verification_source = $12,
+    email = $13,
+    secondary_email = $14,
+    preferred_channel = $15,
+    is_shared_number = $16,
+    safe_contact_notes = $17,
+    status = $18,
+    source_title = $19,
+    sub_agent_name = $20,
+    tags = $21,
+    interested_services = $22,
+    education_degree_levels = $23,
+    preferred_intake = $24,
+    client_portal_status = $25,
+    custom_fields = $26,
+    version = version + 1
+WHERE firm_id = $27
+  AND legacy_agentcis_id = $28
+RETURNING id
+`
+
+type UpdateAgentcisContactParams struct {
+	OfficeName              pgtype.Text `json:"office_name"`
+	FullName                string      `json:"full_name"`
+	Aliases                 []string    `json:"aliases"`
+	Dob                     pgtype.Date `json:"dob"`
+	Gender                  pgtype.Text `json:"gender"`
+	CountryOfPassport       pgtype.Text `json:"country_of_passport"`
+	PassportNumber          pgtype.Text `json:"passport_number"`
+	CountryOfResidence      pgtype.Text `json:"country_of_residence"`
+	City                    pgtype.Text `json:"city"`
+	PhoneE164               pgtype.Text `json:"phone_e164"`
+	PhoneVerifiedAt         *time.Time  `json:"phone_verified_at"`
+	PhoneVerificationSource pgtype.Text `json:"phone_verification_source"`
+	Email                   pgtype.Text `json:"email"`
+	SecondaryEmail          pgtype.Text `json:"secondary_email"`
+	PreferredChannel        pgtype.Text `json:"preferred_channel"`
+	IsSharedNumber          bool        `json:"is_shared_number"`
+	SafeContactNotes        pgtype.Text `json:"safe_contact_notes"`
+	Status                  string      `json:"status"`
+	SourceTitle             pgtype.Text `json:"source_title"`
+	SubAgentName            pgtype.Text `json:"sub_agent_name"`
+	Tags                    []string    `json:"tags"`
+	InterestedServices      []string    `json:"interested_services"`
+	EducationDegreeLevels   []string    `json:"education_degree_levels"`
+	PreferredIntake         pgtype.Text `json:"preferred_intake"`
+	ClientPortalStatus      pgtype.Text `json:"client_portal_status"`
+	CustomFields            []byte      `json:"custom_fields"`
+	FirmID                  uuid.UUID   `json:"firm_id"`
+	LegacyAgentcisID        pgtype.Int8 `json:"legacy_agentcis_id"`
+}
+
+func (q *Queries) UpdateAgentcisContact(ctx context.Context, db DBTX, arg UpdateAgentcisContactParams) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, updateAgentcisContact,
+		arg.OfficeName,
+		arg.FullName,
+		arg.Aliases,
+		arg.Dob,
+		arg.Gender,
+		arg.CountryOfPassport,
+		arg.PassportNumber,
+		arg.CountryOfResidence,
+		arg.City,
+		arg.PhoneE164,
+		arg.PhoneVerifiedAt,
+		arg.PhoneVerificationSource,
+		arg.Email,
+		arg.SecondaryEmail,
+		arg.PreferredChannel,
+		arg.IsSharedNumber,
+		arg.SafeContactNotes,
+		arg.Status,
+		arg.SourceTitle,
+		arg.SubAgentName,
+		arg.Tags,
+		arg.InterestedServices,
+		arg.EducationDegreeLevels,
+		arg.PreferredIntake,
+		arg.ClientPortalStatus,
+		arg.CustomFields,
+		arg.FirmID,
+		arg.LegacyAgentcisID,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const upsertLegacyImportRecord = `-- name: UpsertLegacyImportRecord :exec
+INSERT INTO legacy_import_records (
+    firm_id, source_system, entity_type, legacy_id, target_id, raw_payload, batch_id, state, error_code
+) VALUES (
+    $1, $2, $3, $4,
+    $5, $6, $7, $8, $9
+)
+ON CONFLICT (firm_id, source_system, entity_type, legacy_id)
+DO UPDATE SET target_id = EXCLUDED.target_id,
+              raw_payload = EXCLUDED.raw_payload,
+              batch_id = EXCLUDED.batch_id,
+              state = EXCLUDED.state,
+              error_code = EXCLUDED.error_code,
+              imported_at = now()
+`
+
+type UpsertLegacyImportRecordParams struct {
+	FirmID       uuid.UUID   `json:"firm_id"`
+	SourceSystem string      `json:"source_system"`
+	EntityType   string      `json:"entity_type"`
+	LegacyID     string      `json:"legacy_id"`
+	TargetID     *uuid.UUID  `json:"target_id"`
+	RawPayload   []byte      `json:"raw_payload"`
+	BatchID      *uuid.UUID  `json:"batch_id"`
+	State        string      `json:"state"`
+	ErrorCode    pgtype.Text `json:"error_code"`
+}
+
+func (q *Queries) UpsertLegacyImportRecord(ctx context.Context, db DBTX, arg UpsertLegacyImportRecordParams) error {
+	_, err := db.Exec(ctx, upsertLegacyImportRecord,
+		arg.FirmID,
+		arg.SourceSystem,
+		arg.EntityType,
+		arg.LegacyID,
+		arg.TargetID,
+		arg.RawPayload,
+		arg.BatchID,
+		arg.State,
+		arg.ErrorCode,
+	)
+	return err
 }

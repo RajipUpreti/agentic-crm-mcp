@@ -359,6 +359,42 @@ func (q *Queries) GetApprovalByID(ctx context.Context, db DBTX, id uuid.UUID) (A
 	return i, err
 }
 
+const getClientCheckinByID = `-- name: GetClientCheckinByID :one
+SELECT id, firm_id, contact_id, matter_id, mode, state, office_name, channel_label, visitor_name, appointment_ref, notes, checked_in_at, called_at, completed_at, created_at, updated_at
+FROM client_checkins
+WHERE id = $1
+  AND firm_id = $2
+`
+
+type GetClientCheckinByIDParams struct {
+	ID     uuid.UUID `json:"id"`
+	FirmID uuid.UUID `json:"firm_id"`
+}
+
+func (q *Queries) GetClientCheckinByID(ctx context.Context, db DBTX, arg GetClientCheckinByIDParams) (ClientCheckin, error) {
+	row := db.QueryRow(ctx, getClientCheckinByID, arg.ID, arg.FirmID)
+	var i ClientCheckin
+	err := row.Scan(
+		&i.ID,
+		&i.FirmID,
+		&i.ContactID,
+		&i.MatterID,
+		&i.Mode,
+		&i.State,
+		&i.OfficeName,
+		&i.ChannelLabel,
+		&i.VisitorName,
+		&i.AppointmentRef,
+		&i.Notes,
+		&i.CheckedInAt,
+		&i.CalledAt,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getContactByID = `-- name: GetContactByID :one
 SELECT id, firm_id, office_name, legacy_agentcis_id, legacy_internal_id, client_identifier, full_name, aliases, dob, gender, country_of_passport, passport_number, country_of_residence, city, phone_e164, phone_verified_at, phone_verification_source, is_shared_number, email, secondary_email, preferred_channel, safe_contact_notes, status, source_title, sub_agent_name, assignee_id, tags, interested_services, education_degree_levels, preferred_intake, lost_reason_id, lost_reason_title, client_portal_status, legacy_visa_expiry_date, custom_fields, version, created_at, updated_at
 FROM contacts
@@ -636,28 +672,41 @@ func (q *Queries) InsertCallEvent(ctx context.Context, db DBTX, arg InsertCallEv
 }
 
 const listActiveClientCheckins = `-- name: ListActiveClientCheckins :many
-SELECT id, firm_id, contact_id, matter_id, mode, state, office_name, channel_label, visitor_name, appointment_ref, notes, checked_in_at, called_at, completed_at, created_at, updated_at
-FROM client_checkins
-WHERE firm_id = $1
-  AND ($3::text IS NULL OR mode = $3::text)
-  AND ($4::text IS NULL OR state = $4::text)
-ORDER BY checked_in_at DESC, id DESC
-LIMIT $2
+SELECT c.id, c.firm_id, c.contact_id, c.matter_id, c.mode, c.state, c.office_name, c.channel_label, c.visitor_name, c.appointment_ref, c.notes, c.checked_in_at, c.called_at, c.completed_at, c.created_at, c.updated_at
+FROM client_checkins c
+WHERE c.firm_id = $1
+  AND (
+      $2::boolean
+      OR c.matter_id IS NULL
+      OR EXISTS (
+          SELECT 1
+          FROM matters m
+          WHERE m.id = c.matter_id
+            AND m.firm_id = c.firm_id
+            AND m.is_restricted = false
+      )
+  )
+  AND ($3::text IS NULL OR c.mode = $3::text)
+  AND ($4::text IS NULL OR c.state = $4::text)
+ORDER BY c.checked_in_at DESC, c.id DESC
+LIMIT $5
 `
 
 type ListActiveClientCheckinsParams struct {
-	FirmID uuid.UUID   `json:"firm_id"`
-	Limit  int32       `json:"limit"`
-	Mode   pgtype.Text `json:"mode"`
-	State  pgtype.Text `json:"state"`
+	FirmID          uuid.UUID   `json:"firm_id"`
+	AllowRestricted bool        `json:"allow_restricted"`
+	Mode            pgtype.Text `json:"mode"`
+	State           pgtype.Text `json:"state"`
+	LimitRows       int32       `json:"limit_rows"`
 }
 
 func (q *Queries) ListActiveClientCheckins(ctx context.Context, db DBTX, arg ListActiveClientCheckinsParams) ([]ClientCheckin, error) {
 	rows, err := db.Query(ctx, listActiveClientCheckins,
 		arg.FirmID,
-		arg.Limit,
+		arg.AllowRestricted,
 		arg.Mode,
 		arg.State,
+		arg.LimitRows,
 	)
 	if err != nil {
 		return nil, err
@@ -990,6 +1039,71 @@ func (q *Queries) MarkMessageQueued(ctx context.Context, db DBTX, arg MarkMessag
 	return i, err
 }
 
+const searchMatters = `-- name: SearchMatters :many
+SELECT id, mandala_id, case_reference, title, stage, service_type, is_restricted
+FROM matters
+WHERE firm_id = $1
+  AND ($2::boolean OR is_restricted = false)
+  AND (
+      $3::text = ''
+      OR mandala_id ILIKE '%' || $3::text || '%'
+      OR case_reference ILIKE '%' || $3::text || '%'
+      OR title ILIKE '%' || $3::text || '%'
+  )
+ORDER BY case_reference, id
+LIMIT $4
+`
+
+type SearchMattersParams struct {
+	FirmID          uuid.UUID `json:"firm_id"`
+	AllowRestricted bool      `json:"allow_restricted"`
+	SearchText      string    `json:"search_text"`
+	LimitRows       int32     `json:"limit_rows"`
+}
+
+type SearchMattersRow struct {
+	ID            uuid.UUID `json:"id"`
+	MandalaID     string    `json:"mandala_id"`
+	CaseReference string    `json:"case_reference"`
+	Title         string    `json:"title"`
+	Stage         string    `json:"stage"`
+	ServiceType   string    `json:"service_type"`
+	IsRestricted  bool      `json:"is_restricted"`
+}
+
+func (q *Queries) SearchMatters(ctx context.Context, db DBTX, arg SearchMattersParams) ([]SearchMattersRow, error) {
+	rows, err := db.Query(ctx, searchMatters,
+		arg.FirmID,
+		arg.AllowRestricted,
+		arg.SearchText,
+		arg.LimitRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SearchMattersRow{}
+	for rows.Next() {
+		var i SearchMattersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MandalaID,
+			&i.CaseReference,
+			&i.Title,
+			&i.Stage,
+			&i.ServiceType,
+			&i.IsRestricted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const transitionClientCheckinState = `-- name: TransitionClientCheckinState :one
 UPDATE client_checkins
 SET state = $3,
@@ -1110,6 +1224,58 @@ func (q *Queries) UpdateTaskAfterCall(ctx context.Context, db DBTX, arg UpdateTa
 		arg.NextAction,
 		arg.WaitingOn,
 		arg.DueAt,
+	)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.FirmID,
+		&i.MandalaID,
+		&i.MatterID,
+		&i.ContactID,
+		&i.Reason,
+		&i.Owner,
+		&i.Status,
+		&i.NextAction,
+		&i.WaitingOn,
+		&i.DueAt,
+		&i.LegacySource,
+		&i.LegacyRecordID,
+		&i.LegacyRefs,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateTaskStatus = `-- name: UpdateTaskStatus :one
+UPDATE tasks
+SET status = $1,
+    next_action = COALESCE($2, next_action),
+    waiting_on = COALESCE($3, waiting_on),
+    due_at = COALESCE($4, due_at),
+    updated_at = now()
+WHERE id = $5
+  AND firm_id = $6
+RETURNING id, firm_id, mandala_id, matter_id, contact_id, reason, owner, status, next_action, waiting_on, due_at, legacy_source, legacy_record_id, legacy_refs, created_at, updated_at
+`
+
+type UpdateTaskStatusParams struct {
+	Status     string      `json:"status"`
+	NextAction pgtype.Text `json:"next_action"`
+	WaitingOn  pgtype.Text `json:"waiting_on"`
+	DueAt      *time.Time  `json:"due_at"`
+	ID         uuid.UUID   `json:"id"`
+	FirmID     uuid.UUID   `json:"firm_id"`
+}
+
+func (q *Queries) UpdateTaskStatus(ctx context.Context, db DBTX, arg UpdateTaskStatusParams) (Task, error) {
+	row := db.QueryRow(ctx, updateTaskStatus,
+		arg.Status,
+		arg.NextAction,
+		arg.WaitingOn,
+		arg.DueAt,
+		arg.ID,
+		arg.FirmID,
 	)
 	var i Task
 	err := row.Scan(
