@@ -33,5 +33,5 @@ go.work.sum
 *.log
 tmp/
 
-agentcis-backup/*
+agentcis-backup/
 deploy/prometheus-token
