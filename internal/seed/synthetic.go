@@ -66,6 +66,11 @@ func LoadTokenStoreFromEnv() (*auth.TokenStore, error) {
 				Actor:  "kiosk:consult_reception",
 				Role:   "kiosk",
 			},
+			"dev-sms-system-token": {
+				FirmID: LegalFirmID,
+				Actor:  "system:sms_harness",
+				Role:   "system",
+			},
 		}
 		if err := addMetricsToken(entries); err != nil {
 			return nil, err

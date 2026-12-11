@@ -3,7 +3,7 @@
   "info": {
     "title": "Mandala CRM API (Phase 2)",
     "version": "0.1.0",
-    "description": "Mandala CRM HTTP & Streamable MCP API.\n\n### Clerk authentication\nSend a verified Clerk session JWT as `Authorization: Bearer <token>`. Protected user routes require an active Clerk organization. `CLERK_ORG_FIRM_MAP_JSON` maps verified Clerk organization IDs and roles to Mandala firms and application roles. The API does not accept user, firm, or role values from request headers or bodies.\n\nConfigure `CLERK_SECRET_KEY`, `CLERK_ORG_FIRM_MAP_JSON`, and exact frontend `ALLOWED_ORIGIN`. Browser clients use the Authorization header; `__session` cookies are not accepted. `/`, `/healthz`, and API documentation remain public. `/metrics` and the SMS receipt callback retain separate service bearer credentials; verify SMS provider signatures before exposing live callbacks.\n\n### Seeded Synthetic UUIDs (`go run ./cmd/mandala seed`)\n- Open Task (`MND-TSK-L001`): `01930000-0003-7000-8000-000000000001`\n- Open Matter (`LEG-2026-001`): `01930000-0002-7000-8000-000000000001`\n- Restricted Matter (`LEG-2026-SEC`): `01930000-0002-7000-8000-000000000002`\n- Shared-Number Contact (`Bina Gurung`): `01930000-0001-7000-8000-000000000002`"
+    "description": "Mandala CRM HTTP & Streamable MCP API.\n\n### Clerk authentication\nSend a verified Clerk session JWT as `Authorization: Bearer <token>`. Protected user routes require an active Clerk organization. `CLERK_ORG_FIRM_MAP_JSON` maps verified Clerk organization IDs and roles to Mandala firms and application roles. Organization-admin handlers must additionally require the verified active `org:admin` role; the API currently exposes no organization-management routes. The API does not accept user, firm, or role values from request headers or bodies.\n\nConfigure `CLERK_SECRET_KEY`, `CLERK_ORG_FIRM_MAP_JSON`, and exact frontend `ALLOWED_ORIGIN`. Browser clients use the Authorization header; `__session` cookies are not accepted. `/`, `/healthz`, and API documentation remain public. `/metrics` and the SMS receipt callback retain separate service bearer credentials; verify SMS provider signatures before exposing live callbacks.\n\n### Seeded Synthetic UUIDs (`go run ./cmd/mandala seed`)\n- Open Task (`MND-TSK-L001`): `01930000-0003-7000-8000-000000000001`\n- Open Matter (`LEG-2026-001`): `01930000-0002-7000-8000-000000000001`\n- Restricted Matter (`LEG-2026-SEC`): `01930000-0002-7000-8000-000000000002`\n- Shared-Number Contact (`Bina Gurung`): `01930000-0001-7000-8000-000000000002`"
   },
   "servers": [
     {
@@ -385,6 +385,7 @@
       "post": {
         "tags": ["SMS"],
         "summary": "Reconcile an SMS provider delivery receipt",
+        "description": "Requires a dedicated service bearer principal with role `system`. This endpoint does not verify provider signatures; keep it private unless signature verification is added.",
         "security": [{ "ServiceBearerAuth": [] }],
         "requestBody": {
           "required": true,
@@ -405,6 +406,7 @@
           },
           "400": { "description": "Invalid request payload" },
           "401": { "description": "Unauthorized" },
+          "403": { "description": "Forbidden (system service role required)" },
           "404": { "description": "Message not found for provider_message_id" }
         }
       }

@@ -93,7 +93,7 @@ func NewMux(
 	}
 
 	mux.Handle("POST /api/approvals/{id}/approve", userAuth(approveHandler(pool, riverClient, cfg.smsQueue, cfg.logger)))
-	mux.Handle("POST /webhooks/sms/receipt", roleMiddleware(serviceAuth, smsReceiptHandler(pool, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant", "system"))
+	mux.Handle("POST /webhooks/sms/receipt", roleMiddleware(serviceAuth, smsReceiptHandler(pool, cfg.metrics, cfg.logger), "system"))
 	mux.Handle("POST /api/sms/reconcile-unknown", roleMiddleware(userAuth, reconcileUnknownHandler(pool, smsSender, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))
 	mux.Handle("POST /api/contacts", roleMiddleware(userAuth, createContactHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
 	mux.Handle("GET /api/contacts", roleMiddleware(userAuth, searchContactsHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))

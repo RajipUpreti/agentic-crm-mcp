@@ -30,6 +30,23 @@ func ClerkIdentityFromContext(ctx context.Context) (ClerkIdentity, bool) {
 	return identity, ok && identity.UserID != ""
 }
 
+// RequireOrgAdmin allows only an authenticated session with an active org:admin role.
+// Apply it inside Clerk authentication middleware on organization-admin handlers.
+func RequireOrgAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identity, ok := ClerkIdentityFromContext(r.Context())
+		if !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if identity.OrganizationID == "" || identity.OrganizationRole != "org:admin" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // ClerkRoleMapping maps a verified Clerk organization role to an application role.
 type ClerkRoleMapping struct {
 	Role              string `json:"role"`

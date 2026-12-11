@@ -583,7 +583,7 @@ func TestPhase1MCPEndToEndAndSMSHarness(t *testing.T) {
 		"status":              "delivered",
 	})
 	rcptReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/webhooks/sms/receipt", bytes.NewReader(receiptBody))
-	rcptReq.Header.Set("Authorization", "Bearer dev-legal-staff-token")
+	rcptReq.Header.Set("Authorization", "Bearer dev-sms-system-token")
 	rcptResp, err := http.DefaultClient.Do(rcptReq)
 	if err != nil {
 		t.Fatalf("POST /webhooks/sms/receipt: %v", err)

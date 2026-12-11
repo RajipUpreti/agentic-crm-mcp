@@ -76,6 +76,44 @@ func TestCreateContact_ValidationAndAuth(t *testing.T) {
 	}
 }
 
+func TestSMSReceiptRequiresSystemServicePrincipal(t *testing.T) {
+	firmID := uuid.MustParse("01930000-0001-7000-8000-000000000001")
+	store := auth.NewTokenStore(map[string]auth.Principal{
+		"staff-token": {
+			FirmID: firmID,
+			Actor:  "staff:test",
+			Role:   "staff",
+		},
+		"system-token": {
+			FirmID: firmID,
+			Actor:  "system:sms",
+			Role:   "system",
+		},
+	})
+	mux := NewMux(nil, store, nil, nil, nil)
+
+	request := func(token string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/webhooks/sms/receipt", strings.NewReader("invalid json"))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if got := request("").Code; got != http.StatusUnauthorized {
+		t.Fatalf("missing service token status = %d, want 401", got)
+	}
+	if got := request("staff-token").Code; got != http.StatusForbidden {
+		t.Fatalf("staff service token status = %d, want 403", got)
+	}
+	if got := request("system-token").Code; got != http.StatusBadRequest {
+		t.Fatalf("system service token status = %d, want 400 after auth", got)
+	}
+}
+
 func TestNewMuxFailsClosedWithoutExplicitUserAuthenticator(t *testing.T) {
 	store := auth.NewTokenStore(map[string]auth.Principal{
 		"legacy-token": {

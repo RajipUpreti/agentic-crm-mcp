@@ -23,6 +23,7 @@ func TestClerkMiddlewareVerifiesAndMapsSessionClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	firmID := uuid.New()
 	publicKey := pem.EncodeToMemory(&pem.Block{
 		Type:  "PUBLIC KEY",
 		Bytes: mustMarshalPKIXPublicKey(t, &privateKey.PublicKey),
@@ -30,7 +31,7 @@ func TestClerkMiddlewareVerifiesAndMapsSessionClaims(t *testing.T) {
 	middleware, err := newClerkMiddleware(
 		"sk_test_placeholder",
 		"https://app.example.test",
-		`{"org_example":{"firm_id":"`+uuid.NewString()+`","roles":{"org:lawyer":{"role":"lawyer","can_view_restricted":true}}}}`,
+		`{"org_example":{"firm_id":"`+firmID.String()+`","roles":{"org:lawyer":{"role":"lawyer","can_view_restricted":true}}}}`,
 		clerkhttp.JSONWebKey(string(publicKey)),
 	)
 	if err != nil {
@@ -49,7 +50,8 @@ func TestClerkMiddlewareVerifiesAndMapsSessionClaims(t *testing.T) {
 		if identity.UserID != "user_example" || identity.OrganizationID != "org_example" || identity.OrganizationRole != "org:lawyer" {
 			t.Errorf("unexpected Clerk identity: %+v", identity)
 		}
-		if principal.Actor != identity.UserID || principal.Role != "lawyer" || !principal.CanViewRestricted {
+		if principal.Actor != identity.UserID || principal.FirmID != firmID ||
+			principal.Role != "lawyer" || !principal.CanViewRestricted {
 			t.Errorf("unexpected mapped principal: %+v", principal)
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -120,6 +122,58 @@ func TestClerkMiddlewareRejectsInvalidSignatureAndUnmappedRole(t *testing.T) {
 	handler.ServeHTTP(unmappedRoleRec, unmappedRole)
 	if unmappedRoleRec.Code != http.StatusForbidden {
 		t.Fatalf("unmapped role status = %d, want %d", unmappedRoleRec.Code, http.StatusForbidden)
+	}
+
+	missingOrganization := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	missingOrganization.Header.Set("Authorization", "Bearer "+signedSessionToken(t, trustedKey, "", "org:staff"))
+	missingOrganizationRec := httptest.NewRecorder()
+	handler.ServeHTTP(missingOrganizationRec, missingOrganization)
+	if missingOrganizationRec.Code != http.StatusForbidden {
+		t.Fatalf("missing organization status = %d, want %d", missingOrganizationRec.Code, http.StatusForbidden)
+	}
+}
+
+func TestRequireOrgAdminRequiresVerifiedActiveAdminRole(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey := pem.EncodeToMemory(&pem.Block{
+		Type:  "PUBLIC KEY",
+		Bytes: mustMarshalPKIXPublicKey(t, &privateKey.PublicKey),
+	})
+	middleware, err := newClerkMiddleware(
+		"sk_test_placeholder",
+		"https://app.example.test",
+		`{"org_example":{"firm_id":"`+uuid.NewString()+`","roles":{"org:admin":{"role":"admin"},"org:member":{"role":"staff"}}}}`,
+		clerkhttp.JSONWebKey(string(publicKey)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := middleware(RequireOrgAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})))
+
+	request := func(token string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/org/admin", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if got := request(signedSessionToken(t, privateKey, "org_example", "org:admin")).Code; got != http.StatusNoContent {
+		t.Fatalf("org:admin status = %d, want %d", got, http.StatusNoContent)
+	}
+	if got := request(signedSessionToken(t, privateKey, "org_example", "org:member")).Code; got != http.StatusForbidden {
+		t.Fatalf("org:member status = %d, want %d", got, http.StatusForbidden)
+	}
+	if got := request("").Code; got != http.StatusUnauthorized {
+		t.Fatalf("missing token status = %d, want %d", got, http.StatusUnauthorized)
 	}
 }
 
