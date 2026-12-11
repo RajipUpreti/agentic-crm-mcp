@@ -3,7 +3,7 @@
   "info": {
     "title": "Mandala CRM API (Phase 2)",
     "version": "0.1.0",
-    "description": "Mandala CRM HTTP & Streamable MCP API.\n\n### Phase 2 Synthetic Dev Bearer Tokens (`MANDALA_DEV_MODE=true`)\nClick **Authorize** and paste one of:\n- `dev-legal-staff-token` — Mandala Legal ordinary staff (`CanViewRestricted=false`)\n- `dev-legal-lawyer-token` — Mandala Legal supervising lawyer (`role=lawyer`, `CanViewRestricted=true`, can approve and import)\n- `dev-legal-kiosk-token` — Mandala Legal check-in only; cannot search, list, or transition check-ins\n- `dev-consult-staff-token` — Mandala Consultancy ordinary staff\n- `dev-consult-kiosk-token` — Mandala Consultancy check-in only\n\n### Seeded Synthetic UUIDs (`go run ./cmd/mandala seed`)\n- Open Task (`MND-TSK-L001`): `01930000-0003-7000-8000-000000000001`\n- Open Matter (`LEG-2026-001`): `01930000-0002-7000-8000-000000000001`\n- Restricted Matter (`LEG-2026-SEC`): `01930000-0002-7000-8000-000000000002`\n- Shared-Number Contact (`Bina Gurung`): `01930000-0001-7000-8000-000000000002`"
+    "description": "Mandala CRM HTTP & Streamable MCP API.\n\n### Clerk authentication\nSend a verified Clerk session JWT as `Authorization: Bearer <token>`. Protected user routes require an active Clerk organization. `CLERK_ORG_FIRM_MAP_JSON` maps verified Clerk organization IDs and roles to Mandala firms and application roles. The API does not accept user, firm, or role values from request headers or bodies.\n\nConfigure `CLERK_SECRET_KEY`, `CLERK_ORG_FIRM_MAP_JSON`, and exact frontend `ALLOWED_ORIGIN`. Browser clients use the Authorization header; `__session` cookies are not accepted. `/`, `/healthz`, and API documentation remain public. `/metrics` and the SMS receipt callback retain separate service bearer credentials; verify SMS provider signatures before exposing live callbacks.\n\n### Seeded Synthetic UUIDs (`go run ./cmd/mandala seed`)\n- Open Task (`MND-TSK-L001`): `01930000-0003-7000-8000-000000000001`\n- Open Matter (`LEG-2026-001`): `01930000-0002-7000-8000-000000000001`\n- Restricted Matter (`LEG-2026-SEC`): `01930000-0002-7000-8000-000000000002`\n- Shared-Number Contact (`Bina Gurung`): `01930000-0001-7000-8000-000000000002`"
   },
   "servers": [
     {
@@ -14,6 +14,11 @@
   "components": {
     "securitySchemes": {
       "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      },
+      "ServiceBearerAuth": {
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "Token"
@@ -350,7 +355,7 @@
       "post": {
         "tags": ["Approvals"],
         "summary": "Approve a pending bound draft and enqueue River SMS job",
-        "description": "Requires a principal with role `lawyer` or `admin` (e.g. `dev-legal-lawyer-token`). Atomically marks the bound approval `approved`, transitions the message to `approved` at the exact `bound_version`, and inserts a `SendSMSArgs` River job inside the same `pgx.Tx`.",
+        "description": "Requires a verified Clerk organization role mapped to `lawyer` or `admin`. Atomically marks the bound approval `approved`, transitions the message to `approved` at the exact `bound_version`, and inserts a `SendSMSArgs` River job inside the same `pgx.Tx`.",
         "security": [{ "BearerAuth": [] }],
         "parameters": [
           {
@@ -380,7 +385,7 @@
       "post": {
         "tags": ["SMS"],
         "summary": "Reconcile an SMS provider delivery receipt",
-        "security": [{ "BearerAuth": [] }],
+        "security": [{ "ServiceBearerAuth": [] }],
         "requestBody": {
           "required": true,
           "content": {
@@ -592,7 +597,7 @@
       "get": {
         "tags": ["Operations"],
         "summary": "Prometheus metrics scrape endpoint",
-        "security": [{ "BearerAuth": [] }],
+        "security": [{ "ServiceBearerAuth": [] }],
         "responses": {
           "200": { "description": "Prometheus text exposition format" },
           "401": { "description": "Unauthorized" }
@@ -603,7 +608,7 @@
       "post": {
         "tags": ["Check-ins"],
         "summary": "Create a client self check-in (in_office or online_waiting)",
-        "description": "Requires a firm-scoped bearer token. A role=kiosk token may create check-ins but cannot list or transition them; kiosk responses omit contact and visitor details.",
+        "description": "Requires a verified Clerk session whose active organization and role map to the firm. A role mapped to `kiosk` may create check-ins but cannot list or transition them; kiosk responses omit contact and visitor details.",
         "security": [{ "BearerAuth": [] }],
         "requestBody": {
           "required": true,

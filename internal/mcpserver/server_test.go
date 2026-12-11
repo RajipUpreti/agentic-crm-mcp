@@ -85,7 +85,7 @@ func TestPhase2PilotGateMCPClients(t *testing.T) {
 		t.Fatalf("LoadTokenStoreFromEnv: %v", err)
 	}
 	mcpHandler := mcpserver.NewHTTPHandler(pool, tokenStore, &mcp.StreamableHTTPOptions{Stateless: true})
-	server := httptest.NewServer(httpapi.NewMux(pool, tokenStore, nil, nil, mcpHandler))
+	server := httptest.NewServer(httpapi.NewMux(pool, tokenStore, nil, nil, mcpHandler, httpapi.WithUserAuthMiddleware(auth.TokenMiddleware(tokenStore))))
 	defer server.Close()
 
 	checkinIDs := make([]uuid.UUID, 0, 3)
@@ -349,7 +349,10 @@ func TestPhase1MCPEndToEndAndSMSHarness(t *testing.T) {
 	mcpHandler := mcpserver.NewHTTPHandler(pool, tokenStore, &mcp.StreamableHTTPOptions{
 		Stateless: true,
 	})
-	mux := httpapi.NewMux(pool, tokenStore, riverClient, harness, mcpHandler, httpapi.WithSMSQueue(testQueue))
+	mux := httpapi.NewMux(pool, tokenStore, riverClient, harness, mcpHandler,
+		httpapi.WithSMSQueue(testQueue),
+		httpapi.WithUserAuthMiddleware(auth.TokenMiddleware(tokenStore)),
+	)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 

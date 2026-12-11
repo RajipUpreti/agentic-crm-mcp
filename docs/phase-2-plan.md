@@ -9,6 +9,14 @@
 
 **Status note:** Checked boxes below indicate code or test work present in this repository; they do not imply operational approval. Agentcis export mapping, workbook reconciliation, workspace account/scope verification, Australian SMS compliance and live trials, pilot results, and gate sign-off still require authorized source data, accounts, an office-owned number, and business/legal review. The import endpoint accepts canonical and observed flat/nested Agentcis contact shapes; complete a controlled sample dry-run before any bulk import. The committed Prometheus token file is development-only; non-dev Compose deployments must configure a strong app token and matching secret file.
 
+### Clerk browser/API authentication
+
+- `serve` requires `CLERK_SECRET_KEY`, `CLERK_ORG_FIRM_MAP_JSON`, and one exact `ALLOWED_ORIGIN`; missing or invalid values fail startup.
+- The organization map is operator-managed JSON keyed by Clerk organization ID. Each entry supplies `firm_id` and explicit Clerk `org_role` to Mandala role mappings; only `lawyer` and `admin` may receive restricted-matter access.
+- The backend verifies Clerk session JWT signatures and authorized party, then derives user, organization, firm, and role context from verified claims and server configuration.
+- Send bearer tokens in `Authorization`; cookie auth is disabled. Public routes remain separate. `/metrics` and the SMS receipt callback retain service bearer authentication; verify provider signatures before exposing SMS callbacks publicly.
+- Example map: `{"org_example":{"firm_id":"01930000-0000-7000-8000-000000000001","roles":{"org:member":{"role":"staff"},"org:lawyer":{"role":"lawyer","can_view_restricted":true}}}}`
+
 ---
 
 ## Section 1 — Data Mapping, Access & Governance Readiness

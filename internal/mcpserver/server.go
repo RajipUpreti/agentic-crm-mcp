@@ -40,6 +40,16 @@ func NewHTTPHandlerWithObs(pool *pgxpool.Pool, store *auth.TokenStore, opts *mcp
 }
 
 func NewHTTPHandlerWithWorkspace(pool *pgxpool.Pool, store *auth.TokenStore, opts *mcp.StreamableHTTPOptions, metrics *obs.Metrics, logger *slog.Logger, workspaceSearch workspace.Searcher) http.Handler {
+	return NewHTTPHandlerWithWorkspaceAuth(pool, auth.TokenMiddleware(store), opts, metrics, logger, workspaceSearch)
+}
+
+// NewHTTPHandlerWithWorkspaceAuth builds the Streamable HTTP MCP handler with supplied auth middleware.
+func NewHTTPHandlerWithWorkspaceAuth(pool *pgxpool.Pool, middleware auth.MiddlewareFunc, opts *mcp.StreamableHTTPOptions, metrics *obs.Metrics, logger *slog.Logger, workspaceSearch workspace.Searcher) http.Handler {
+	return middleware(NewHTTPHandlerWithWorkspaceUnprotected(pool, opts, metrics, logger, workspaceSearch))
+}
+
+// NewHTTPHandlerWithWorkspaceUnprotected builds an MCP handler that must be wrapped before exposure.
+func NewHTTPHandlerWithWorkspaceUnprotected(pool *pgxpool.Pool, opts *mcp.StreamableHTTPOptions, metrics *obs.Metrics, logger *slog.Logger, workspaceSearch workspace.Searcher) http.Handler {
 	srv := NewServerWithWorkspace(pool, metrics, logger, workspaceSearch)
 	if opts == nil {
 		opts = &mcp.StreamableHTTPOptions{}
@@ -47,7 +57,7 @@ func NewHTTPHandlerWithWorkspace(pool *pgxpool.Pool, store *auth.TokenStore, opt
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 		return srv
 	}, opts)
-	return auth.Middleware(store, workspace.CaptureRequestCredentials(mcpHandler))
+	return workspace.CaptureRequestCredentials(mcpHandler)
 }
 
 // NewServer constructs an MCP server with Phase 1 synthetic CRM actions registered.

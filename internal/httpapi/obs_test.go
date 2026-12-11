@@ -55,7 +55,7 @@ func TestObservability_RequestIDAndFlusher(t *testing.T) {
 			Role:   "staff",
 		},
 	})
-	mux := NewMux(nil, store, nil, nil, sseHandler, WithObservability(metrics, logger))
+	mux := NewMux(nil, store, nil, nil, sseHandler, WithObservability(metrics, logger), WithUserAuthMiddleware(auth.TokenMiddleware(store)))
 
 	// 1. Generated X-Request-Id when omitted.
 	req1 := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -164,7 +164,7 @@ func TestObservability_MetricsEndpointAndNoPIIInLogs(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	mux := NewMux(nil, store, nil, nil, mcpHandler, WithObservability(metrics, logger))
+	mux := NewMux(nil, store, nil, nil, mcpHandler, WithObservability(metrics, logger), WithUserAuthMiddleware(auth.TokenMiddleware(store)))
 
 	req := httptest.NewRequest(http.MethodPost, "/mcp?phone="+sensitivePhone, strings.NewReader(sensitiveBody))
 	req.Header.Set("Authorization", "Bearer test-token")

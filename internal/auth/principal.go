@@ -17,6 +17,9 @@ type Principal struct {
 	CanViewRestricted bool
 }
 
+// MiddlewareFunc authenticates a request before passing it to the next handler.
+type MiddlewareFunc func(http.Handler) http.Handler
+
 type contextKey struct{}
 
 // WithContext returns a copy of ctx carrying principal.
@@ -52,6 +55,27 @@ func NewTokenStore(tokens map[string]Principal) *TokenStore {
 	return &TokenStore{entries: entries}
 }
 
+// TokenMiddleware returns middleware that authenticates a bearer token from store.
+func TokenMiddleware(store *TokenStore) MiddlewareFunc {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authHeader := r.Header.Get("Authorization")
+			const prefix = "Bearer "
+			if !strings.HasPrefix(authHeader, prefix) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			token := strings.TrimSpace(strings.TrimPrefix(authHeader, prefix))
+			principal, ok := store.Authenticate(token)
+			if !ok {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(WithContext(r.Context(), principal)))
+		})
+	}
+}
+
 // Authenticate validates a bearer token using constant-time comparison.
 func (s *TokenStore) Authenticate(token string) (Principal, bool) {
 	if s == nil || token == "" {
@@ -70,19 +94,5 @@ func (s *TokenStore) Authenticate(token string) (Principal, bool) {
 
 // Middleware requires a valid Authorization: Bearer <token> header and rejects unauthenticated requests with 401.
 func Middleware(store *TokenStore, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authHeader := r.Header.Get("Authorization")
-		const prefix = "Bearer "
-		if !strings.HasPrefix(authHeader, prefix) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		token := strings.TrimSpace(strings.TrimPrefix(authHeader, prefix))
-		principal, ok := store.Authenticate(token)
-		if !ok {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(WithContext(r.Context(), principal)))
-	})
+	return TokenMiddleware(store)(next)
 }

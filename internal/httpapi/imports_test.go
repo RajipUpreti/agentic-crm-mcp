@@ -200,7 +200,7 @@ func TestPhase2EndpointAuthorizationAndValidation(t *testing.T) {
 		"lawyer-token": {FirmID: firmID, Actor: "lawyer:test", Role: "lawyer"},
 		"kiosk-token":  {FirmID: firmID, Actor: "kiosk:test", Role: "kiosk"},
 	})
-	mux := NewMux(nil, store, nil, nil, nil)
+	mux := NewMux(nil, store, nil, nil, nil, WithUserAuthMiddleware(auth.TokenMiddleware(store)))
 
 	request := func(method, path, token, body string) *httptest.ResponseRecorder {
 		t.Helper()

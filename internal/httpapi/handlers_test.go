@@ -6,6 +6,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/mandala-crm/mandala/internal/auth"
 )
 
 func TestSwaggerEndpoints(t *testing.T) {
@@ -69,5 +73,23 @@ func TestCreateContact_ValidationAndAuth(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated POST /api/contacts status = %d, want 401", rec.Code)
+	}
+}
+
+func TestNewMuxFailsClosedWithoutExplicitUserAuthenticator(t *testing.T) {
+	store := auth.NewTokenStore(map[string]auth.Principal{
+		"legacy-token": {
+			FirmID: uuid.MustParse("01930000-0001-7000-8000-000000000001"),
+			Actor:  "staff:test",
+			Role:   "staff",
+		},
+	})
+	mux := NewMux(nil, store, nil, nil, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/contacts", nil)
+	req.Header.Set("Authorization", "Bearer legacy-token")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy bearer without explicit user auth status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
 }

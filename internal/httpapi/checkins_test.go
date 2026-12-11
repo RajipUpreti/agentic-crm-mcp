@@ -34,7 +34,7 @@ func TestCheckins_AuthValidationAndOpenAPI(t *testing.T) {
 		},
 	})
 
-	mux := NewMux(nil, store, nil, nil, nil, WithObservability(metrics, logger))
+	mux := NewMux(nil, store, nil, nil, nil, WithObservability(metrics, logger), WithUserAuthMiddleware(auth.TokenMiddleware(store)))
 
 	// 1. Unauthenticated requests -> 401.
 	for _, tc := range []struct {

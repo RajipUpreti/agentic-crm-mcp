@@ -21,6 +21,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	dbassets "github.com/mandala-crm/mandala/db"
+	"github.com/mandala-crm/mandala/internal/auth"
 	"github.com/mandala-crm/mandala/internal/httpapi"
 	"github.com/mandala-crm/mandala/internal/mcpserver"
 	"github.com/mandala-crm/mandala/internal/obs"
@@ -115,6 +116,20 @@ func runSeed(ctx context.Context, logger *slog.Logger) error {
 }
 
 func runServe(ctx context.Context, logger *slog.Logger) error {
+	allowedOrigin := os.Getenv("ALLOWED_ORIGIN")
+	userAuth, err := auth.NewClerkMiddleware(
+		os.Getenv("CLERK_SECRET_KEY"),
+		allowedOrigin,
+		os.Getenv("CLERK_ORG_FIRM_MAP_JSON"),
+	)
+	if err != nil {
+		return fmt.Errorf("init Clerk auth: %w", err)
+	}
+	corsMiddleware, err := httpapi.NewCORSMiddleware(allowedOrigin)
+	if err != nil {
+		return fmt.Errorf("init CORS: %w", err)
+	}
+
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		return errors.New("DATABASE_URL must be set")
@@ -179,18 +194,19 @@ func runServe(ctx context.Context, logger *slog.Logger) error {
 		port = "8080"
 	}
 
-	mcpHandler := mcpserver.NewHTTPHandlerWithWorkspace(pool, tokenStore, &mcp.StreamableHTTPOptions{
+	mcpHandler := mcpserver.NewHTTPHandlerWithWorkspaceUnprotected(pool, &mcp.StreamableHTTPOptions{
 		Logger:    logger,
 		Stateless: true,
 	}, metrics, logger, workspace.NewClient(workspace.ConfigFromEnv()))
 	handler := httpapi.NewMux(pool, tokenStore, riverClient, smsSender, mcpHandler,
 		httpapi.WithObservability(metrics, logger),
 		httpapi.WithTracer(tracer),
+		httpapi.WithUserAuthMiddleware(userAuth),
 	)
 
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           handler,
+		Handler:           corsMiddleware(handler),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

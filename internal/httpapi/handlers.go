@@ -32,6 +32,7 @@ type muxConfig struct {
 	metrics  *obs.Metrics
 	logger   *slog.Logger
 	tracer   trace.Tracer
+	userAuth auth.MiddlewareFunc
 }
 
 // WithSMSQueue overrides the River queue used when enqueuing outbound SMS jobs.
@@ -41,7 +42,14 @@ func WithSMSQueue(queue string) MuxOption {
 	}
 }
 
-// NewMux registers the root endpoint, MCP Streamable HTTP endpoint, bound approval trigger, and SMS receipt/reconciliation routes.
+// WithUserAuthMiddleware sets app-user authentication; NewMux denies requests when omitted.
+func WithUserAuthMiddleware(middleware auth.MiddlewareFunc) MuxOption {
+	return func(c *muxConfig) {
+		c.userAuth = middleware
+	}
+}
+
+// NewMux registers API routes and fails closed on user routes without WithUserAuthMiddleware.
 func NewMux(
 	pool *pgxpool.Pool,
 	tokenStore *auth.TokenStore,
@@ -62,6 +70,15 @@ func NewMux(
 	if cfg.logger == nil {
 		cfg.logger = slog.Default()
 	}
+	userAuth := cfg.userAuth
+	if userAuth == nil {
+		userAuth = func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			})
+		}
+	}
+	serviceAuth := auth.TokenMiddleware(tokenStore)
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -70,31 +87,31 @@ func NewMux(
 		_, _ = w.Write([]byte("welcome to CRM api"))
 	})
 	mux.Handle("GET /healthz", healthzHandler(pool))
-	mux.Handle("GET /metrics", roleMiddleware(tokenStore, cfg.metrics.Handler(), "staff", "lawyer", "admin", "consultant", "metrics"))
+	mux.Handle("GET /metrics", roleMiddleware(serviceAuth, cfg.metrics.Handler(), "metrics"))
 	if mcpHandler != nil {
-		mux.Handle("/mcp", roleMiddleware(tokenStore, mcpHandler, "staff", "lawyer", "admin", "consultant"))
+		mux.Handle("/mcp", roleMiddleware(userAuth, mcpHandler, "staff", "lawyer", "admin", "consultant"))
 	}
 
-	mux.Handle("POST /api/approvals/{id}/approve", auth.Middleware(tokenStore, approveHandler(pool, riverClient, cfg.smsQueue, cfg.logger)))
-	mux.Handle("POST /webhooks/sms/receipt", roleMiddleware(tokenStore, smsReceiptHandler(pool, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant", "system"))
-	mux.Handle("POST /api/sms/reconcile-unknown", roleMiddleware(tokenStore, reconcileUnknownHandler(pool, smsSender, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))
-	mux.Handle("POST /api/contacts", roleMiddleware(tokenStore, createContactHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
-	mux.Handle("GET /api/contacts", roleMiddleware(tokenStore, searchContactsHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
-	mux.Handle("POST /api/imports/agentcis/contacts", auth.Middleware(tokenStore, agentcisImportHandler(pool, cfg.metrics, cfg.logger, cfg.tracer)))
-	mux.Handle("POST /api/checkins", auth.Middleware(tokenStore, createCheckinHandler(pool, cfg.metrics, cfg.logger)))
-	mux.Handle("GET /api/checkins", roleMiddleware(tokenStore, listCheckinsHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
-	mux.Handle("POST /api/checkins/{id}/state", roleMiddleware(tokenStore, transitionCheckinStateHandler(pool, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))
+	mux.Handle("POST /api/approvals/{id}/approve", userAuth(approveHandler(pool, riverClient, cfg.smsQueue, cfg.logger)))
+	mux.Handle("POST /webhooks/sms/receipt", roleMiddleware(serviceAuth, smsReceiptHandler(pool, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant", "system"))
+	mux.Handle("POST /api/sms/reconcile-unknown", roleMiddleware(userAuth, reconcileUnknownHandler(pool, smsSender, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))
+	mux.Handle("POST /api/contacts", roleMiddleware(userAuth, createContactHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
+	mux.Handle("GET /api/contacts", roleMiddleware(userAuth, searchContactsHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
+	mux.Handle("POST /api/imports/agentcis/contacts", userAuth(agentcisImportHandler(pool, cfg.metrics, cfg.logger, cfg.tracer)))
+	mux.Handle("POST /api/checkins", userAuth(createCheckinHandler(pool, cfg.metrics, cfg.logger)))
+	mux.Handle("GET /api/checkins", roleMiddleware(userAuth, listCheckinsHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
+	mux.Handle("POST /api/checkins/{id}/state", roleMiddleware(userAuth, transitionCheckinStateHandler(pool, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))
 	registerSwaggerRoutes(mux)
 
 	return observabilityMiddleware(cfg.metrics, cfg.logger, cfg.tracer, mux)
 }
 
-func roleMiddleware(store *auth.TokenStore, next http.Handler, roles ...string) http.Handler {
+func roleMiddleware(middleware auth.MiddlewareFunc, next http.Handler, roles ...string) http.Handler {
 	allowed := make(map[string]struct{}, len(roles))
 	for _, role := range roles {
 		allowed[role] = struct{}{}
 	}
-	return auth.Middleware(store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := auth.FromContext(r.Context())
 		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)

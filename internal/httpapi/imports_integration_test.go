@@ -79,6 +79,7 @@ func TestAgentcisImportDryRunIdempotencyConflictsAndContactSearch(t *testing.T) 
 	mux := NewMux(pool, store, nil, nil, nil,
 		WithObservability(metrics, logger),
 		WithTracer(tracerProvider.Tracer("mandala-crm")),
+		WithUserAuthMiddleware(auth.TokenMiddleware(store)),
 	)
 	phone := "+61400000998"
 	email := "synthetic-import@example.test"

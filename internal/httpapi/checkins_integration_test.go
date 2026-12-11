@@ -86,7 +86,7 @@ func TestCheckinsTenantIsolationRestrictedAccessAndKioskPrivacy(t *testing.T) {
 		"other-staff":  {FirmID: otherFirmID, Actor: "staff:other_test", Role: "staff"},
 		"legal-kiosk":  {FirmID: legalFirmID, Actor: "kiosk:checkin_test", Role: "kiosk"},
 	})
-	mux := NewMux(pool, store, nil, nil, nil)
+	mux := NewMux(pool, store, nil, nil, nil, WithUserAuthMiddleware(auth.TokenMiddleware(store)))
 	post := func(path, token, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))

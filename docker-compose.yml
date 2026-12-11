@@ -26,6 +26,9 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgres://mandala_app:mandala_app_dev@postgres:5432/mandala?sslmode=disable}
       MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgres://mandala_admin:mandala_admin_dev@postgres:5432/mandala?sslmode=disable}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:-}
+      CLERK_ORG_FIRM_MAP_JSON: ${CLERK_ORG_FIRM_MAP_JSON:-}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
       MANDALA_DEV_MODE: ${MANDALA_DEV_MODE:-true}
       SMS_PROVIDER: ${SMS_PROVIDER:-harness}
       WORKSPACE_JWKS_URL: ${WORKSPACE_JWKS_URL:-}
