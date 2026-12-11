@@ -27,6 +27,7 @@ import (
 	"github.com/mandala-crm/mandala/internal/outbox"
 	"github.com/mandala-crm/mandala/internal/seed"
 	"github.com/mandala-crm/mandala/internal/sms"
+	"github.com/mandala-crm/mandala/internal/workspace"
 )
 
 func main() {
@@ -178,10 +179,10 @@ func runServe(ctx context.Context, logger *slog.Logger) error {
 		port = "8080"
 	}
 
-	mcpHandler := mcpserver.NewHTTPHandlerWithObs(pool, tokenStore, &mcp.StreamableHTTPOptions{
+	mcpHandler := mcpserver.NewHTTPHandlerWithWorkspace(pool, tokenStore, &mcp.StreamableHTTPOptions{
 		Logger:    logger,
 		Stateless: true,
-	}, metrics, logger)
+	}, metrics, logger, workspace.NewClient(workspace.ConfigFromEnv()))
 	handler := httpapi.NewMux(pool, tokenStore, riverClient, smsSender, mcpHandler,
 		httpapi.WithObservability(metrics, logger),
 		httpapi.WithTracer(tracer),

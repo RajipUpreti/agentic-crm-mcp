@@ -80,7 +80,7 @@ func NewMux(
 	mux.Handle("POST /api/sms/reconcile-unknown", roleMiddleware(tokenStore, reconcileUnknownHandler(pool, smsSender, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))
 	mux.Handle("POST /api/contacts", roleMiddleware(tokenStore, createContactHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
 	mux.Handle("GET /api/contacts", roleMiddleware(tokenStore, searchContactsHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
-	mux.Handle("POST /api/imports/agentcis/contacts", auth.Middleware(tokenStore, agentcisImportHandler(pool, cfg.metrics, cfg.logger)))
+	mux.Handle("POST /api/imports/agentcis/contacts", auth.Middleware(tokenStore, agentcisImportHandler(pool, cfg.metrics, cfg.logger, cfg.tracer)))
 	mux.Handle("POST /api/checkins", auth.Middleware(tokenStore, createCheckinHandler(pool, cfg.metrics, cfg.logger)))
 	mux.Handle("GET /api/checkins", roleMiddleware(tokenStore, listCheckinsHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))
 	mux.Handle("POST /api/checkins/{id}/state", roleMiddleware(tokenStore, transitionCheckinStateHandler(pool, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))

@@ -116,6 +116,21 @@ type Contact struct {
 	Version                 int32       `json:"version"`
 	CreatedAt               time.Time   `json:"created_at"`
 	UpdatedAt               time.Time   `json:"updated_at"`
+	FirstName               pgtype.Text `json:"first_name"`
+	LastName                pgtype.Text `json:"last_name"`
+	Street                  pgtype.Text `json:"street"`
+	State                   pgtype.Text `json:"state"`
+	Postcode                pgtype.Text `json:"postcode"`
+	Country                 pgtype.Text `json:"country"`
+	OfficeLegacyID          pgtype.Int8 `json:"office_legacy_id"`
+	AssigneeLegacyID        pgtype.Int8 `json:"assignee_legacy_id"`
+	VisaSubclass            pgtype.Text `json:"visa_subclass"`
+	VisaType                pgtype.Text `json:"visa_type"`
+	VisaVerified            bool        `json:"visa_verified"`
+	IsArchived              bool        `json:"is_archived"`
+	Sources                 []byte      `json:"sources"`
+	SourceCreatedAt         *time.Time  `json:"source_created_at"`
+	SourceUpdatedAt         *time.Time  `json:"source_updated_at"`
 }
 
 type EvidenceLink struct {

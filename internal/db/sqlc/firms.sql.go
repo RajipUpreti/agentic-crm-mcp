@@ -255,7 +255,7 @@ INSERT INTO contacts (
     $26,
     $27
 )
-RETURNING id, firm_id, office_name, legacy_agentcis_id, legacy_internal_id, client_identifier, full_name, aliases, dob, gender, country_of_passport, passport_number, country_of_residence, city, phone_e164, phone_verified_at, phone_verification_source, is_shared_number, email, secondary_email, preferred_channel, safe_contact_notes, status, source_title, sub_agent_name, assignee_id, tags, interested_services, education_degree_levels, preferred_intake, lost_reason_id, lost_reason_title, client_portal_status, legacy_visa_expiry_date, custom_fields, version, created_at, updated_at
+RETURNING id, firm_id, office_name, legacy_agentcis_id, legacy_internal_id, client_identifier, full_name, aliases, dob, gender, country_of_passport, passport_number, country_of_residence, city, phone_e164, phone_verified_at, phone_verification_source, is_shared_number, email, secondary_email, preferred_channel, safe_contact_notes, status, source_title, sub_agent_name, assignee_id, tags, interested_services, education_degree_levels, preferred_intake, lost_reason_id, lost_reason_title, client_portal_status, legacy_visa_expiry_date, custom_fields, version, created_at, updated_at, first_name, last_name, street, state, postcode, country, office_legacy_id, assignee_legacy_id, visa_subclass, visa_type, visa_verified, is_archived, sources, source_created_at, source_updated_at
 `
 
 type CreateContactParams struct {
@@ -358,6 +358,21 @@ func (q *Queries) CreateContact(ctx context.Context, db DBTX, arg CreateContactP
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FirstName,
+		&i.LastName,
+		&i.Street,
+		&i.State,
+		&i.Postcode,
+		&i.Country,
+		&i.OfficeLegacyID,
+		&i.AssigneeLegacyID,
+		&i.VisaSubclass,
+		&i.VisaType,
+		&i.VisaVerified,
+		&i.IsArchived,
+		&i.Sources,
+		&i.SourceCreatedAt,
+		&i.SourceUpdatedAt,
 	)
 	return i, err
 }
@@ -484,7 +499,7 @@ func (q *Queries) GetFirm(ctx context.Context, db DBTX, id uuid.UUID) (Firm, err
 }
 
 const listContacts = `-- name: ListContacts :many
-SELECT id, firm_id, office_name, legacy_agentcis_id, legacy_internal_id, client_identifier, full_name, aliases, dob, gender, country_of_passport, passport_number, country_of_residence, city, phone_e164, phone_verified_at, phone_verification_source, is_shared_number, email, secondary_email, preferred_channel, safe_contact_notes, status, source_title, sub_agent_name, assignee_id, tags, interested_services, education_degree_levels, preferred_intake, lost_reason_id, lost_reason_title, client_portal_status, legacy_visa_expiry_date, custom_fields, version, created_at, updated_at
+SELECT id, firm_id, office_name, legacy_agentcis_id, legacy_internal_id, client_identifier, full_name, aliases, dob, gender, country_of_passport, passport_number, country_of_residence, city, phone_e164, phone_verified_at, phone_verification_source, is_shared_number, email, secondary_email, preferred_channel, safe_contact_notes, status, source_title, sub_agent_name, assignee_id, tags, interested_services, education_degree_levels, preferred_intake, lost_reason_id, lost_reason_title, client_portal_status, legacy_visa_expiry_date, custom_fields, version, created_at, updated_at, first_name, last_name, street, state, postcode, country, office_legacy_id, assignee_legacy_id, visa_subclass, visa_type, visa_verified, is_archived, sources, source_created_at, source_updated_at
 FROM contacts
 ORDER BY created_at ASC, id ASC
 `
@@ -537,6 +552,21 @@ func (q *Queries) ListContacts(ctx context.Context, db DBTX) ([]Contact, error) 
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.FirstName,
+			&i.LastName,
+			&i.Street,
+			&i.State,
+			&i.Postcode,
+			&i.Country,
+			&i.OfficeLegacyID,
+			&i.AssigneeLegacyID,
+			&i.VisaSubclass,
+			&i.VisaType,
+			&i.VisaVerified,
+			&i.IsArchived,
+			&i.Sources,
+			&i.SourceCreatedAt,
+			&i.SourceUpdatedAt,
 		); err != nil {
 			return nil, err
 		}

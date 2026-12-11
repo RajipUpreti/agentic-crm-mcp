@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/mandala-crm/mandala/internal/auth"
 	"github.com/mandala-crm/mandala/internal/obs"
@@ -26,10 +29,16 @@ func (f *flushableRecorder) Flush() {
 
 func TestObservability_RequestIDAndFlusher(t *testing.T) {
 	var logBuf bytes.Buffer
+	unwrapSeen := false
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	metrics := obs.NewMetrics(nil)
 
 	sseHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok || unwrapper.Unwrap() == nil {
+			t.Fatal("wrapped ResponseWriter does not implement Unwrap()")
+		}
+		unwrapSeen = true
 		flusher, ok := w.(http.Flusher)
 		if !ok {
 			t.Fatal("wrapped ResponseWriter does not implement http.Flusher")
@@ -59,20 +68,59 @@ func TestObservability_RequestIDAndFlusher(t *testing.T) {
 		t.Fatal("expected generated X-Request-Id response header")
 	}
 
-	// 2. Propagated X-Request-Id and preserved http.Flusher on /mcp.
+	// 2. Preserved valid X-Request-Id and http.Flusher on /mcp.
 	req2 := httptest.NewRequest(http.MethodGet, "/mcp", nil)
 	req2.Header.Set("Authorization", "Bearer staff-token")
-	req2.Header.Set("X-Request-Id", "req-custom-123")
+	req2.Header.Set("X-Request-Id", "01930000-0004-7000-8000-000000000004")
 	rec2 := &flushableRecorder{ResponseRecorder: httptest.NewRecorder()}
 	mux.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("GET /mcp status = %d, want 200", rec2.Code)
 	}
-	if got := rec2.Header().Get("X-Request-Id"); got != "req-custom-123" {
-		t.Fatalf("X-Request-Id = %q, want req-custom-123", got)
+	if got := rec2.Header().Get("X-Request-Id"); got != "01930000-0004-7000-8000-000000000004" {
+		t.Fatalf("X-Request-Id = %q, want canonical UUID", got)
 	}
 	if !rec2.flushed {
 		t.Fatal("expected Flush() to propagate to underlying http.Flusher")
+	}
+	if !unwrapSeen {
+		t.Fatal("expected handler to verify Unwrap()")
+	}
+}
+
+func TestObservability_HTTPSpanExcludesRequestPII(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	t.Cleanup(func() { _ = provider.Shutdown(t.Context()) })
+
+	const privateValue = "private.client@example.test"
+	handler := observabilityMiddleware(nil, nil, provider.Tracer("test"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/?email="+privateValue, strings.NewReader(`{"email":"`+privateValue+`"}`))
+	req.Header.Set("X-Request-Id", privateValue)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	spans := recorder.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("ended spans = %d, want 1", len(spans))
+	}
+	output := spans[0].Name() + spans[0].Status().Description
+	for _, attribute := range spans[0].Attributes() {
+		output += fmt.Sprint(attribute.Key, attribute.Value)
+	}
+	for _, event := range spans[0].Events() {
+		output += event.Name
+		for _, attribute := range event.Attributes {
+			output += fmt.Sprint(attribute.Key, attribute.Value)
+		}
+	}
+	if strings.Contains(output, privateValue) {
+		t.Fatal("HTTP span leaked request PII")
+	}
+	if got := rec.Header().Get("X-Request-Id"); got == privateValue || got == "" {
+		t.Fatal("HTTP response contains an unsafe request ID")
 	}
 }
 
@@ -120,7 +168,7 @@ func TestObservability_MetricsEndpointAndNoPIIInLogs(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/mcp?phone="+sensitivePhone, strings.NewReader(sensitiveBody))
 	req.Header.Set("Authorization", "Bearer test-token")
-	req.Header.Set("X-Request-Id", "req-pii-check")
+	req.Header.Set("X-Request-Id", "01930000-0005-7000-8000-000000000005")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -179,7 +227,10 @@ func TestObservability_MetricsEndpointAndNoPIIInLogs(t *testing.T) {
 	if strings.Contains(logs, sensitiveBody) {
 		t.Fatalf("logs leaked sensitive message body %q", sensitiveBody)
 	}
-	if !strings.Contains(logs, "req-pii-check") {
+	if strings.Contains(logs, "lawyer@mandala.example") {
+		t.Fatal("logs leaked actor email")
+	}
+	if !strings.Contains(logs, "01930000-0005-7000-8000-000000000005") {
 		t.Fatal("logs missing request_id")
 	}
 	if !strings.Contains(logs, firmID.String()) {

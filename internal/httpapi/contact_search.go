@@ -63,7 +63,6 @@ func searchContactsHandler(pool *pgxpool.Pool, logger *slog.Logger) http.Handler
 			})
 		})
 		if err != nil {
-			span.RecordError(err)
 			span.SetStatus(codes.Error, "contact search failed")
 			attrs := append([]any{"firm_id", p.FirmID.String()}, obs.PgErrorAttrs(err)...)
 			obs.LoggerFromContext(ctx, logger).Error("contact search failed", attrs...)

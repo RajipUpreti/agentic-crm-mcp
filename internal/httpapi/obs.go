@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -78,7 +79,9 @@ func observabilityMiddleware(metrics *obs.Metrics, logger *slog.Logger, tracer t
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		reqID := strings.TrimSpace(r.Header.Get("X-Request-Id"))
-		if reqID == "" {
+		if parsed, err := uuid.Parse(reqID); err == nil {
+			reqID = parsed.String()
+		} else {
 			reqID = obs.NewRequestID()
 		}
 		w.Header().Set("X-Request-Id", reqID)

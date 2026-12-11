@@ -133,7 +133,6 @@ func (w *SendSMSWorker) Work(ctx context.Context, job *river.Job[SendSMSArgs]) e
 		}, nil
 	})
 	if err != nil {
-		span.RecordError(err)
 		span.SetStatus(codes.Error, "sms dispatch preparation failed")
 		attrs := []any{
 			"firm_id", args.FirmID.String(),
@@ -153,7 +152,8 @@ func (w *SendSMSWorker) Work(ctx context.Context, job *river.Job[SendSMSArgs]) e
 	start := time.Now()
 	res, sendErr := w.sender.Send(ctx, prep.outbound)
 	duration := time.Since(start)
-	if sendErr != nil && res.State == "" {
+	res.State = sms.NormalizeReceiptStatus(res.State)
+	if sendErr != nil && res.State == sms.StateUnknown {
 		res.State = sms.StateUnknown
 		res.ErrorCode = "sender_error"
 	}
@@ -256,7 +256,7 @@ func ReconcileReceiptWithObs(ctx context.Context, pool *pgxpool.Pool, firmID uui
 			VersionKey: pgtype.Text{String: fmt.Sprintf("v%d", msg.DraftVersion), Valid: true},
 			Metadata: mustJSON(map[string]any{
 				"provider_message_id": providerMessageID,
-				"raw_status":          rawStatus,
+				"status":              normalized,
 			}),
 		}); err != nil {
 			return sqlc.Message{}, err
@@ -264,7 +264,6 @@ func ReconcileReceiptWithObs(ctx context.Context, pool *pgxpool.Pool, firmID uui
 		return updated, nil
 	})
 	if err != nil {
-		span.RecordError(err)
 		span.SetStatus(codes.Error, "sms receipt reconciliation failed")
 		attrs := []any{
 			"firm_id", firmID.String(),
@@ -277,7 +276,7 @@ func ReconcileReceiptWithObs(ctx context.Context, pool *pgxpool.Pool, firmID uui
 	}
 
 	if metrics != nil {
-		metrics.SMSReceiptsTotal.WithLabelValues(rawStatus, normalized).Inc()
+		metrics.SMSReceiptsTotal.WithLabelValues(normalized, normalized).Inc()
 	}
 	span.SetAttributes(attribute.String("message_id", msg.ID.String()))
 	log.Info("sms receipt reconciled",

@@ -26,6 +26,7 @@ import (
 	"github.com/mandala-crm/mandala/internal/db"
 	"github.com/mandala-crm/mandala/internal/db/sqlc"
 	"github.com/mandala-crm/mandala/internal/obs"
+	"github.com/mandala-crm/mandala/internal/workspace"
 )
 
 // NewHTTPHandler builds the Streamable HTTP MCP handler protected by auth.Middleware.
@@ -35,14 +36,18 @@ func NewHTTPHandler(pool *pgxpool.Pool, store *auth.TokenStore, opts *mcp.Stream
 
 // NewHTTPHandlerWithObs builds the Streamable HTTP MCP handler with observability.
 func NewHTTPHandlerWithObs(pool *pgxpool.Pool, store *auth.TokenStore, opts *mcp.StreamableHTTPOptions, metrics *obs.Metrics, logger *slog.Logger) http.Handler {
-	srv := NewServerWithObs(pool, metrics, logger)
+	return NewHTTPHandlerWithWorkspace(pool, store, opts, metrics, logger, nil)
+}
+
+func NewHTTPHandlerWithWorkspace(pool *pgxpool.Pool, store *auth.TokenStore, opts *mcp.StreamableHTTPOptions, metrics *obs.Metrics, logger *slog.Logger, workspaceSearch workspace.Searcher) http.Handler {
+	srv := NewServerWithWorkspace(pool, metrics, logger, workspaceSearch)
 	if opts == nil {
 		opts = &mcp.StreamableHTTPOptions{}
 	}
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 		return srv
 	}, opts)
-	return auth.Middleware(store, mcpHandler)
+	return auth.Middleware(store, workspace.CaptureRequestCredentials(mcpHandler))
 }
 
 // NewServer constructs an MCP server with Phase 1 synthetic CRM actions registered.
@@ -52,6 +57,10 @@ func NewServer(pool *pgxpool.Pool) *mcp.Server {
 
 // NewServerWithObs constructs an MCP server with Phase 1 synthetic CRM actions and observability.
 func NewServerWithObs(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog.Logger) *mcp.Server {
+	return NewServerWithWorkspace(pool, metrics, logger, nil)
+}
+
+func NewServerWithWorkspace(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog.Logger, workspaceSearch workspace.Searcher) *mcp.Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -61,10 +70,11 @@ func NewServerWithObs(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog.Log
 	}, nil)
 
 	s := &service{
-		pool:    pool,
-		queries: sqlc.New(),
-		metrics: metrics,
-		logger:  logger,
+		pool:      pool,
+		queries:   sqlc.New(),
+		metrics:   metrics,
+		logger:    logger,
+		workspace: workspaceSearch,
 	}
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -108,6 +118,11 @@ func NewServerWithObs(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog.Log
 	}, instrumentTool(s, "search_matters", s.searchMatters))
 
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "search_workspace_messages",
+		Description: "Search the authenticated user's Gmail and return message metadata only; requires a firm-bound read-only connector token.",
+	}, instrumentTool(s, "search_workspace_messages", s.searchWorkspaceMessages))
+
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "update_task_status",
 		Description: "Update a task's status, next action, waiting state, and due date within an accessible matter.",
 	}, instrumentTool(s, "update_task_status", s.updateTaskStatus))
@@ -116,10 +131,11 @@ func NewServerWithObs(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog.Log
 }
 
 type service struct {
-	pool    *pgxpool.Pool
-	queries *sqlc.Queries
-	metrics *obs.Metrics
-	logger  *slog.Logger
+	pool      *pgxpool.Pool
+	queries   *sqlc.Queries
+	metrics   *obs.Metrics
+	logger    *slog.Logger
+	workspace workspace.Searcher
 }
 
 func instrumentTool[In, Out any](
@@ -145,7 +161,6 @@ func instrumentTool[In, Out any](
 		outcome := classifyToolOutcome(out, err)
 		span.SetAttributes(attribute.String("outcome", outcome))
 		if outcome == "error" && err != nil {
-			span.RecordError(err)
 			span.SetStatus(codes.Error, "mcp tool execution failed")
 		}
 

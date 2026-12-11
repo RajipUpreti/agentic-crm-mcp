@@ -38,7 +38,7 @@ func NewRequestID() string {
 	return id.String()
 }
 
-// LoggerFromContext enriches base with request_id and authenticated firm_id/actor when present.
+// LoggerFromContext enriches base with request_id and authenticated firm_id when present.
 func LoggerFromContext(ctx context.Context, base *slog.Logger) *slog.Logger {
 	if base == nil {
 		base = slog.Default()
@@ -49,9 +49,6 @@ func LoggerFromContext(ctx context.Context, base *slog.Logger) *slog.Logger {
 	}
 	if p, ok := auth.FromContext(ctx); ok {
 		attrs = append(attrs, "firm_id", p.FirmID.String())
-		if p.Actor != "" {
-			attrs = append(attrs, "actor", p.Actor)
-		}
 	}
 	if len(attrs) == 0 {
 		return base
@@ -68,6 +65,9 @@ func PgErrorAttrs(err error) []any {
 	attrs := []any{"pg_code", pgErr.Code}
 	if pgErr.ConstraintName != "" {
 		attrs = append(attrs, "pg_constraint", pgErr.ConstraintName)
+	}
+	if pgErr.ColumnName != "" {
+		attrs = append(attrs, "pg_column", pgErr.ColumnName)
 	}
 	return attrs
 }

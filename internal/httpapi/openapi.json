@@ -70,16 +70,109 @@
         ]
       },
       "AgentcisContactImport": {
-        "allOf": [
-          { "$ref": "#/components/schemas/CreateContactRequest" },
+        "type": "object",
+        "anyOf": [
+          { "required": ["legacy_agentcis_id"] },
+          { "required": ["id"] }
+        ],
+        "properties": {
+          "id": { "type": "integer", "format": "int64", "minimum": 1, "description": "Accepted alias for legacy_agentcis_id." },
+          "legacy_agentcis_id": { "type": "integer", "format": "int64", "minimum": 1 },
+          "internal_id": { "$ref": "#/components/schemas/AgentcisValue" },
+          "legacy_internal_id": { "type": "string", "nullable": true },
+          "client_identifier": { "type": "string", "nullable": true },
+          "first_name": { "type": "string", "nullable": true },
+          "last_name": { "type": "string", "nullable": true },
+          "full_name": { "type": "string", "nullable": true, "description": "Optional when first_name and last_name are provided." },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "dob": { "$ref": "#/components/schemas/AgentcisValue" },
+          "gender": { "type": "string", "nullable": true },
+          "country_of_passport": { "$ref": "#/components/schemas/AgentcisValue" },
+          "country_of_passport_name": { "$ref": "#/components/schemas/AgentcisValue" },
+          "country_of_residence": { "type": "string", "nullable": true },
+          "country_name": { "$ref": "#/components/schemas/AgentcisValue" },
+          "passport_number": { "type": "string", "nullable": true },
+          "phone_e164": { "type": "string", "nullable": true, "pattern": "^\\+[1-9][0-9]{7,14}$" },
+          "phone": {
+            "description": "String or Agentcis formatted value. Australian local mobile numbers normalize to E.164.",
+            "$ref": "#/components/schemas/AgentcisValue"
+          },
+          "phone_verified_at": { "type": "string", "format": "date-time", "nullable": true },
+          "phone_verification_source": { "type": "string", "nullable": true },
+          "is_shared_number": { "type": "boolean", "default": false },
+          "email": { "type": "string", "format": "email", "nullable": true },
+          "secondary_email": { "type": "string", "format": "email", "nullable": true },
+          "preferred_channel": { "type": "string", "nullable": true, "enum": ["sms", "call", "email"] },
+          "contact_preference": { "$ref": "#/components/schemas/AgentcisValue" },
+          "address": {
+            "type": "object",
+            "properties": {
+              "street": { "type": "string", "nullable": true },
+              "city": { "type": "string", "nullable": true },
+              "state": { "type": "string", "nullable": true },
+              "postcode": { "type": "string", "nullable": true },
+              "country": { "type": "string", "nullable": true },
+              "country_of_passport": { "$ref": "#/components/schemas/AgentcisValue" }
+            }
+          },
+          "status": { "type": "string", "default": "Lead" },
+          "is_archived": { "type": "boolean", "default": false },
+          "office_legacy_id": { "type": "integer", "format": "int64", "nullable": true },
+          "office_name": { "type": "string", "nullable": true },
+          "branch_id": { "type": "integer", "format": "int64", "nullable": true },
+          "branch": { "$ref": "#/components/schemas/AgentcisOffice" },
+          "office": { "$ref": "#/components/schemas/AgentcisOffice" },
+          "safe_contact_notes": { "type": "string", "nullable": true },
+          "assignee": {
+            "type": "object",
+            "properties": {
+              "legacy_id": { "type": "integer", "format": "int64", "nullable": true }
+            },
+            "description": "Assignee name and email are ignored."
+          },
+          "visa_subclass": { "type": "string", "nullable": true },
+          "visa_type": { "type": "string", "nullable": true },
+          "visa_expiry_date": { "$ref": "#/components/schemas/AgentcisValue" },
+          "visa_verified": { "type": "boolean", "default": false },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "tag": { "type": "string", "nullable": true, "description": "Merged into tags and deduplicated." },
+          "source_title": { "type": "string", "nullable": true },
+          "sub_agent_name": { "type": "string", "nullable": true },
+          "preferred_intake": { "$ref": "#/components/schemas/AgentcisValue" },
+          "interested_services": { "type": "array", "items": { "type": "string" } },
+          "education_degree_levels": { "type": "array", "items": { "type": "string" } },
+          "client_portal_status": { "type": "string", "nullable": true },
+          "custom_fields": { "type": "object", "additionalProperties": true },
+          "sources": { "nullable": true },
+          "source_created_at": { "$ref": "#/components/schemas/AgentcisValue" },
+          "source_updated_at": { "$ref": "#/components/schemas/AgentcisValue" },
+          "created_at": { "$ref": "#/components/schemas/AgentcisValue" },
+          "updated_at": { "$ref": "#/components/schemas/AgentcisValue" },
+          "assignee_id": { "type": "integer", "format": "int64", "nullable": true }
+        }
+      },
+      "AgentcisValue": {
+        "description": "Plain value, null, or Agentcis {actual, formatted, name} wrapper. Empty and '-' values normalize to null.",
+        "oneOf": [
+          { "type": "string" },
           {
             "type": "object",
-            "required": ["legacy_agentcis_id"],
             "properties": {
-              "legacy_agentcis_id": { "type": "integer", "format": "int64", "minimum": 1 }
-            }
+              "actual": { "type": "string", "nullable": true },
+              "formatted": { "type": "string", "nullable": true },
+              "name": { "type": "string", "nullable": true }
+            },
+            "additionalProperties": true
           }
-        ]
+        ],
+        "nullable": true
+      },
+      "AgentcisOffice": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "format": "int64", "nullable": true },
+          "name": { "type": "string", "nullable": true }
+        }
       },
       "AgentcisContactImportRequest": {
         "type": "object",
@@ -110,6 +203,7 @@
               "type": "object",
               "properties": {
                 "legacy_agentcis_id": { "type": "integer", "format": "int64" },
+                "contact_id": { "type": "string", "format": "uuid" },
                 "outcome": { "type": "string" }
               }
             }
@@ -206,20 +300,39 @@
     "/api/imports/agentcis/contacts": {
       "post": {
         "tags": ["Imports"],
-        "summary": "Import or dry-run a batch of Agentcis contacts",
-        "description": "Requires an admin or lawyer bearer principal. Contacts are isolated by firm, keyed by legacy_agentcis_id, and potential phone/email collisions are reported as conflicts rather than merged. Source payloads are stored only in RLS-protected legacy import records.",
+        "summary": "Import one Agentcis contact or a batch",
+        "description": "Requires an admin or lawyer bearer principal. Accepts one cleaned contact object, an array, or the legacy dry_run/contacts envelope. Contacts are isolated by firm and upserted by legacy_agentcis_id. Potential phone/email collisions are reported as conflicts rather than merged. Source payloads are stored only in RLS-protected legacy import records.",
         "security": [{ "BearerAuth": [] }],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/AgentcisContactImportRequest" }
+              "schema": {
+                "oneOf": [
+                  { "$ref": "#/components/schemas/AgentcisContactImport" },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 1000,
+                    "items": { "$ref": "#/components/schemas/AgentcisContactImport" }
+                  },
+                  { "$ref": "#/components/schemas/AgentcisContactImportRequest" }
+                ]
+              }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Batch outcome counts and non-PII per-record results",
+            "description": "Updated, mixed, dry-run, or partial batch result; contains non-PII per-record results",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AgentcisContactImportResponse" }
+              }
+            }
+          },
+          "201": {
+            "description": "One or more contacts created without updates or failures",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/AgentcisContactImportResponse" }

@@ -243,7 +243,6 @@ func createCheckinHandler(pool *pgxpool.Pool, metrics *obs.Metrics, logger *slog
 			return toCheckinResponse(row), nil
 		})
 		if err != nil {
-			span.RecordError(err)
 			span.SetStatus(codes.Error, "checkin create failed")
 			if metrics != nil {
 				metrics.CheckinsTotal.WithLabelValues(mode, "error").Inc()
@@ -326,7 +325,6 @@ func listCheckinsHandler(pool *pgxpool.Pool, logger *slog.Logger) http.Handler {
 			})
 		})
 		if err != nil {
-			span.RecordError(err)
 			span.SetStatus(codes.Error, "checkin list failed")
 			attrs := append([]any{"firm_id", p.FirmID.String()}, obs.PgErrorAttrs(err)...)
 			obs.LoggerFromContext(ctx, logger).Error("list checkins failed", attrs...)
@@ -440,7 +438,6 @@ func transitionCheckinStateHandler(pool *pgxpool.Pool, metrics *obs.Metrics, log
 			return toCheckinResponse(row), nil
 		})
 		if err != nil {
-			span.RecordError(err)
 			span.SetStatus(codes.Error, "checkin transition failed")
 			if errors.Is(err, pgx.ErrNoRows) {
 				http.Error(w, "check-in not found", http.StatusNotFound)

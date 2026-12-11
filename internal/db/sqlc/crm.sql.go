@@ -396,7 +396,7 @@ func (q *Queries) GetClientCheckinByID(ctx context.Context, db DBTX, arg GetClie
 }
 
 const getContactByID = `-- name: GetContactByID :one
-SELECT id, firm_id, office_name, legacy_agentcis_id, legacy_internal_id, client_identifier, full_name, aliases, dob, gender, country_of_passport, passport_number, country_of_residence, city, phone_e164, phone_verified_at, phone_verification_source, is_shared_number, email, secondary_email, preferred_channel, safe_contact_notes, status, source_title, sub_agent_name, assignee_id, tags, interested_services, education_degree_levels, preferred_intake, lost_reason_id, lost_reason_title, client_portal_status, legacy_visa_expiry_date, custom_fields, version, created_at, updated_at
+SELECT id, firm_id, office_name, legacy_agentcis_id, legacy_internal_id, client_identifier, full_name, aliases, dob, gender, country_of_passport, passport_number, country_of_residence, city, phone_e164, phone_verified_at, phone_verification_source, is_shared_number, email, secondary_email, preferred_channel, safe_contact_notes, status, source_title, sub_agent_name, assignee_id, tags, interested_services, education_degree_levels, preferred_intake, lost_reason_id, lost_reason_title, client_portal_status, legacy_visa_expiry_date, custom_fields, version, created_at, updated_at, first_name, last_name, street, state, postcode, country, office_legacy_id, assignee_legacy_id, visa_subclass, visa_type, visa_verified, is_archived, sources, source_created_at, source_updated_at
 FROM contacts
 WHERE id = $1
 `
@@ -443,8 +443,42 @@ func (q *Queries) GetContactByID(ctx context.Context, db DBTX, id uuid.UUID) (Co
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FirstName,
+		&i.LastName,
+		&i.Street,
+		&i.State,
+		&i.Postcode,
+		&i.Country,
+		&i.OfficeLegacyID,
+		&i.AssigneeLegacyID,
+		&i.VisaSubclass,
+		&i.VisaType,
+		&i.VisaVerified,
+		&i.IsArchived,
+		&i.Sources,
+		&i.SourceCreatedAt,
+		&i.SourceUpdatedAt,
 	)
 	return i, err
+}
+
+const getContactByLegacyAgentcisID = `-- name: GetContactByLegacyAgentcisID :one
+SELECT id
+FROM contacts
+WHERE firm_id = $1
+  AND legacy_agentcis_id = $2
+`
+
+type GetContactByLegacyAgentcisIDParams struct {
+	FirmID           uuid.UUID   `json:"firm_id"`
+	LegacyAgentcisID pgtype.Int8 `json:"legacy_agentcis_id"`
+}
+
+func (q *Queries) GetContactByLegacyAgentcisID(ctx context.Context, db DBTX, arg GetContactByLegacyAgentcisIDParams) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, getContactByLegacyAgentcisID, arg.FirmID, arg.LegacyAgentcisID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getMatterByID = `-- name: GetMatterByID :one
@@ -1296,6 +1330,260 @@ func (q *Queries) UpdateTaskStatus(ctx context.Context, db DBTX, arg UpdateTaskS
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const upsertAgentcisContact = `-- name: UpsertAgentcisContact :one
+INSERT INTO contacts (
+    firm_id,
+    legacy_agentcis_id,
+    legacy_internal_id,
+    client_identifier,
+    first_name,
+    last_name,
+    full_name,
+    aliases,
+    dob,
+    gender,
+    country_of_passport,
+    passport_number,
+    country_of_residence,
+    phone_verified_at,
+    phone_verification_source,
+    is_shared_number,
+    phone_e164,
+    email,
+    secondary_email,
+    preferred_channel,
+    safe_contact_notes,
+    street,
+    city,
+    state,
+    postcode,
+    country,
+    status,
+    office_legacy_id,
+    office_name,
+    assignee_legacy_id,
+    source_title,
+    sub_agent_name,
+    visa_subclass,
+    visa_type,
+    legacy_visa_expiry_date,
+    visa_verified,
+    is_archived,
+    tags,
+    interested_services,
+    education_degree_levels,
+    preferred_intake,
+    client_portal_status,
+    custom_fields,
+    sources,
+    source_created_at,
+    source_updated_at
+) VALUES (
+    $1,
+    $2,
+    $3,
+    $4,
+    $5,
+    $6,
+    $7,
+    $8,
+    $9,
+    $10,
+    $11,
+    $12,
+    $13,
+    $14,
+    $15,
+    $16,
+    $17,
+    $18,
+    $19,
+    $20,
+    $21,
+    $22,
+    $23,
+    $24,
+    $25,
+    $26,
+    $27,
+    $28,
+    $29,
+    $30,
+    $31,
+    $32,
+    $33,
+    $34,
+    $35,
+    $36,
+    $37,
+    $38,
+    $39,
+    $40,
+    $41,
+    $42,
+    $43,
+    $44,
+    $45,
+    $46
+)
+ON CONFLICT (firm_id, legacy_agentcis_id) WHERE legacy_agentcis_id IS NOT NULL
+DO UPDATE SET
+    legacy_internal_id = EXCLUDED.legacy_internal_id,
+    client_identifier = EXCLUDED.client_identifier,
+    first_name = EXCLUDED.first_name,
+    last_name = EXCLUDED.last_name,
+    full_name = EXCLUDED.full_name,
+    aliases = EXCLUDED.aliases,
+    dob = EXCLUDED.dob,
+    gender = EXCLUDED.gender,
+    country_of_passport = EXCLUDED.country_of_passport,
+    passport_number = EXCLUDED.passport_number,
+    country_of_residence = EXCLUDED.country_of_residence,
+    phone_verified_at = EXCLUDED.phone_verified_at,
+    phone_verification_source = EXCLUDED.phone_verification_source,
+    is_shared_number = EXCLUDED.is_shared_number,
+    phone_e164 = EXCLUDED.phone_e164,
+    email = EXCLUDED.email,
+    secondary_email = EXCLUDED.secondary_email,
+    preferred_channel = EXCLUDED.preferred_channel,
+    safe_contact_notes = EXCLUDED.safe_contact_notes,
+    street = EXCLUDED.street,
+    city = EXCLUDED.city,
+    state = EXCLUDED.state,
+    postcode = EXCLUDED.postcode,
+    country = EXCLUDED.country,
+    status = EXCLUDED.status,
+    office_legacy_id = EXCLUDED.office_legacy_id,
+    office_name = EXCLUDED.office_name,
+    assignee_legacy_id = EXCLUDED.assignee_legacy_id,
+    source_title = EXCLUDED.source_title,
+    sub_agent_name = EXCLUDED.sub_agent_name,
+    visa_subclass = EXCLUDED.visa_subclass,
+    visa_type = EXCLUDED.visa_type,
+    legacy_visa_expiry_date = EXCLUDED.legacy_visa_expiry_date,
+    visa_verified = EXCLUDED.visa_verified,
+    is_archived = EXCLUDED.is_archived,
+    tags = EXCLUDED.tags,
+    interested_services = EXCLUDED.interested_services,
+    education_degree_levels = EXCLUDED.education_degree_levels,
+    preferred_intake = EXCLUDED.preferred_intake,
+    client_portal_status = EXCLUDED.client_portal_status,
+    custom_fields = EXCLUDED.custom_fields,
+    sources = EXCLUDED.sources,
+    source_created_at = EXCLUDED.source_created_at,
+    source_updated_at = EXCLUDED.source_updated_at,
+    version = contacts.version + 1
+RETURNING id, (xmax = 0) AS created
+`
+
+type UpsertAgentcisContactParams struct {
+	FirmID                  uuid.UUID   `json:"firm_id"`
+	LegacyAgentcisID        pgtype.Int8 `json:"legacy_agentcis_id"`
+	LegacyInternalID        pgtype.Text `json:"legacy_internal_id"`
+	ClientIdentifier        pgtype.Text `json:"client_identifier"`
+	FirstName               pgtype.Text `json:"first_name"`
+	LastName                pgtype.Text `json:"last_name"`
+	FullName                string      `json:"full_name"`
+	Aliases                 []string    `json:"aliases"`
+	Dob                     pgtype.Date `json:"dob"`
+	Gender                  pgtype.Text `json:"gender"`
+	CountryOfPassport       pgtype.Text `json:"country_of_passport"`
+	PassportNumber          pgtype.Text `json:"passport_number"`
+	CountryOfResidence      pgtype.Text `json:"country_of_residence"`
+	PhoneVerifiedAt         *time.Time  `json:"phone_verified_at"`
+	PhoneVerificationSource pgtype.Text `json:"phone_verification_source"`
+	IsSharedNumber          bool        `json:"is_shared_number"`
+	PhoneE164               pgtype.Text `json:"phone_e164"`
+	Email                   pgtype.Text `json:"email"`
+	SecondaryEmail          pgtype.Text `json:"secondary_email"`
+	PreferredChannel        pgtype.Text `json:"preferred_channel"`
+	SafeContactNotes        pgtype.Text `json:"safe_contact_notes"`
+	Street                  pgtype.Text `json:"street"`
+	City                    pgtype.Text `json:"city"`
+	State                   pgtype.Text `json:"state"`
+	Postcode                pgtype.Text `json:"postcode"`
+	Country                 pgtype.Text `json:"country"`
+	Status                  string      `json:"status"`
+	OfficeLegacyID          pgtype.Int8 `json:"office_legacy_id"`
+	OfficeName              pgtype.Text `json:"office_name"`
+	AssigneeLegacyID        pgtype.Int8 `json:"assignee_legacy_id"`
+	SourceTitle             pgtype.Text `json:"source_title"`
+	SubAgentName            pgtype.Text `json:"sub_agent_name"`
+	VisaSubclass            pgtype.Text `json:"visa_subclass"`
+	VisaType                pgtype.Text `json:"visa_type"`
+	LegacyVisaExpiryDate    pgtype.Date `json:"legacy_visa_expiry_date"`
+	VisaVerified            bool        `json:"visa_verified"`
+	IsArchived              bool        `json:"is_archived"`
+	Tags                    []string    `json:"tags"`
+	InterestedServices      []string    `json:"interested_services"`
+	EducationDegreeLevels   []string    `json:"education_degree_levels"`
+	PreferredIntake         pgtype.Text `json:"preferred_intake"`
+	ClientPortalStatus      pgtype.Text `json:"client_portal_status"`
+	CustomFields            []byte      `json:"custom_fields"`
+	Sources                 []byte      `json:"sources"`
+	SourceCreatedAt         *time.Time  `json:"source_created_at"`
+	SourceUpdatedAt         *time.Time  `json:"source_updated_at"`
+}
+
+type UpsertAgentcisContactRow struct {
+	ID      uuid.UUID `json:"id"`
+	Created bool      `json:"created"`
+}
+
+func (q *Queries) UpsertAgentcisContact(ctx context.Context, db DBTX, arg UpsertAgentcisContactParams) (UpsertAgentcisContactRow, error) {
+	row := db.QueryRow(ctx, upsertAgentcisContact,
+		arg.FirmID,
+		arg.LegacyAgentcisID,
+		arg.LegacyInternalID,
+		arg.ClientIdentifier,
+		arg.FirstName,
+		arg.LastName,
+		arg.FullName,
+		arg.Aliases,
+		arg.Dob,
+		arg.Gender,
+		arg.CountryOfPassport,
+		arg.PassportNumber,
+		arg.CountryOfResidence,
+		arg.PhoneVerifiedAt,
+		arg.PhoneVerificationSource,
+		arg.IsSharedNumber,
+		arg.PhoneE164,
+		arg.Email,
+		arg.SecondaryEmail,
+		arg.PreferredChannel,
+		arg.SafeContactNotes,
+		arg.Street,
+		arg.City,
+		arg.State,
+		arg.Postcode,
+		arg.Country,
+		arg.Status,
+		arg.OfficeLegacyID,
+		arg.OfficeName,
+		arg.AssigneeLegacyID,
+		arg.SourceTitle,
+		arg.SubAgentName,
+		arg.VisaSubclass,
+		arg.VisaType,
+		arg.LegacyVisaExpiryDate,
+		arg.VisaVerified,
+		arg.IsArchived,
+		arg.Tags,
+		arg.InterestedServices,
+		arg.EducationDegreeLevels,
+		arg.PreferredIntake,
+		arg.ClientPortalStatus,
+		arg.CustomFields,
+		arg.Sources,
+		arg.SourceCreatedAt,
+		arg.SourceUpdatedAt,
+	)
+	var i UpsertAgentcisContactRow
+	err := row.Scan(&i.ID, &i.Created)
 	return i, err
 }
 

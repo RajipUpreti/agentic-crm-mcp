@@ -49,7 +49,6 @@ func runInTx(ctx context.Context, pool *pgxpool.Pool, firmID uuid.UUID, opts pgx
 	)
 	defer func() {
 		if err != nil {
-			span.RecordError(err)
 			span.SetStatus(codes.Error, "db transaction failed")
 		}
 		span.End()

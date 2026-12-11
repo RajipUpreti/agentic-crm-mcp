@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -42,8 +43,12 @@ func (b *bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func connectMCPClient(t *testing.T, ctx context.Context, mcpURL, token string) *mcp.ClientSession {
+	return connectMCPClientNamed(t, ctx, mcpURL, token, "test-assistant")
+}
+
+func connectMCPClientNamed(t *testing.T, ctx context.Context, mcpURL, token, name string) *mcp.ClientSession {
 	t.Helper()
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-assistant", Version: "1.0.0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: name, Version: "1.0.0"}, nil)
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:             mcpURL,
 		HTTPClient:           &http.Client{Transport: &bearerTransport{token: token}},
@@ -55,6 +60,224 @@ func connectMCPClient(t *testing.T, ctx context.Context, mcpURL, token string) *
 	}
 	t.Cleanup(func() { _ = session.Close() })
 	return session
+}
+
+func TestPhase2PilotGateMCPClients(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; skipping MCP pilot gate integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := seed.ApplySynthetic(ctx, pool); err != nil {
+		t.Fatalf("seed.ApplySynthetic: %v", err)
+	}
+
+	t.Setenv("MANDALA_DEV_MODE", "true")
+	tokenStore, err := seed.LoadTokenStoreFromEnv()
+	if err != nil {
+		t.Fatalf("LoadTokenStoreFromEnv: %v", err)
+	}
+	mcpHandler := mcpserver.NewHTTPHandler(pool, tokenStore, &mcp.StreamableHTTPOptions{Stateless: true})
+	server := httptest.NewServer(httpapi.NewMux(pool, tokenStore, nil, nil, mcpHandler))
+	defer server.Close()
+
+	checkinIDs := make([]uuid.UUID, 0, 3)
+	ambiguousContactIDs := []uuid.UUID{uuid.New(), uuid.New()}
+	t.Cleanup(func() {
+		if err := db.RunInTx(context.Background(), pool, seed.LegalFirmID, func(ctx context.Context, tx pgx.Tx) error {
+			for _, id := range checkinIDs {
+				if _, err := tx.Exec(ctx, `DELETE FROM client_checkins WHERE id = $1`, id); err != nil {
+					return err
+				}
+			}
+			for _, id := range ambiguousContactIDs {
+				if _, err := tx.Exec(ctx, `DELETE FROM contacts WHERE id = $1`, id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("clean up pilot check-ins: %v", err)
+		}
+	})
+
+	if err := db.RunInTx(ctx, pool, seed.LegalFirmID, func(ctx context.Context, tx pgx.Tx) error {
+		for index, id := range ambiguousContactIDs {
+			name := fmt.Sprintf("Synthetic Ambiguous Contact %d", index+1)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO contacts (
+					id, firm_id, full_name, phone_e164, aliases, tags,
+					interested_services, education_degree_levels, custom_fields
+				) VALUES ($1, $2, $3, '+61400000777', '{}', '{}', '{}', '{}', '{}'::jsonb)`,
+				id, seed.LegalFirmID, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("create synthetic disambiguation contacts: %v", err)
+	}
+
+	for _, mode := range []string{"in_office", "online_waiting"} {
+		body, err := json.Marshal(map[string]string{
+			"mode": mode, "visitor_name": "Synthetic Pilot Visitor",
+		})
+		if err != nil {
+			t.Fatalf("marshal %s check-in: %v", mode, err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/checkins", bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("create %s check-in request: %v", mode, err)
+		}
+		req.Header.Set("Authorization", "Bearer dev-legal-staff-token")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s check-in: %v", mode, err)
+		}
+		var checkin struct {
+			CheckinID string `json:"checkin_id"`
+			Mode      string `json:"mode"`
+			State     string `json:"state"`
+		}
+		decodeErr := json.NewDecoder(resp.Body).Decode(&checkin)
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			t.Fatalf("decode %s check-in response: %v", mode, decodeErr)
+		}
+		if resp.StatusCode != http.StatusCreated || checkin.Mode != mode || checkin.State != "checked_in" {
+			t.Fatalf("%s check-in = status %d, mode %q, state %q", mode, resp.StatusCode, checkin.Mode, checkin.State)
+		}
+		id, err := uuid.Parse(checkin.CheckinID)
+		if err != nil {
+			t.Fatalf("parse %s check-in id: %v", mode, err)
+		}
+		checkinIDs = append(checkinIDs, id)
+	}
+
+	ambiguousBody, err := json.Marshal(map[string]string{
+		"mode": "online_waiting", "visitor_name": "Synthetic Ambiguous Visitor", "phone_e164": "+61400000777",
+	})
+	if err != nil {
+		t.Fatalf("marshal ambiguous check-in: %v", err)
+	}
+	ambiguousReq, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/checkins", bytes.NewReader(ambiguousBody))
+	if err != nil {
+		t.Fatalf("create ambiguous check-in request: %v", err)
+	}
+	ambiguousReq.Header.Set("Authorization", "Bearer dev-legal-staff-token")
+	ambiguousReq.Header.Set("Content-Type", "application/json")
+	ambiguousResp, err := http.DefaultClient.Do(ambiguousReq)
+	if err != nil {
+		t.Fatalf("POST ambiguous check-in: %v", err)
+	}
+	var ambiguousCheckin struct {
+		CheckinID string `json:"checkin_id"`
+		State     string `json:"state"`
+	}
+	decodeErr := json.NewDecoder(ambiguousResp.Body).Decode(&ambiguousCheckin)
+	_ = ambiguousResp.Body.Close()
+	if decodeErr != nil {
+		t.Fatalf("decode ambiguous check-in: %v", decodeErr)
+	}
+	if ambiguousResp.StatusCode != http.StatusCreated || ambiguousCheckin.State != "needs_disambiguation" {
+		t.Fatalf("ambiguous check-in = status %d, state %q", ambiguousResp.StatusCode, ambiguousCheckin.State)
+	}
+	ambiguousID, err := uuid.Parse(ambiguousCheckin.CheckinID)
+	if err != nil {
+		t.Fatalf("parse ambiguous check-in id: %v", err)
+	}
+	checkinIDs = append(checkinIDs, ambiguousID)
+
+	clients := []*mcp.ClientSession{
+		connectMCPClientNamed(t, ctx, server.URL+"/mcp", "dev-legal-staff-token", "chatgpt-pilot-harness"),
+		connectMCPClientNamed(t, ctx, server.URL+"/mcp", "dev-legal-staff-token", "claude-pilot-harness"),
+	}
+	for _, client := range clients {
+		contactsResult, err := client.CallTool(ctx, &mcp.CallToolParams{
+			Name: "search_contacts", Arguments: map[string]any{"query": "Aarav Sharma"},
+		})
+		if err != nil {
+			t.Fatalf("search_contacts: %v", err)
+		}
+		contacts := decodeToolOutput[mcpserver.SearchContactsOutput](t, contactsResult)
+		if len(contacts.Contacts) == 0 {
+			t.Fatal("search_contacts returned no synthetic matches")
+		}
+
+		mattersResult, err := client.CallTool(ctx, &mcp.CallToolParams{
+			Name: "search_matters", Arguments: map[string]any{"query": "LEG-2026-001"},
+		})
+		if err != nil {
+			t.Fatalf("search_matters: %v", err)
+		}
+		matters := decodeToolOutput[mcpserver.SearchMattersOutput](t, mattersResult)
+		if len(matters.Matters) != 1 || matters.Matters[0].IsRestricted {
+			t.Fatalf("unexpected synthetic matter search result: %+v", matters.Matters)
+		}
+
+		queueResult, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "list_queue"})
+		if err != nil {
+			t.Fatalf("list_queue: %v", err)
+		}
+		queue := decodeToolOutput[mcpserver.ListQueueOutput](t, queueResult)
+		if len(queue.Items) == 0 {
+			t.Fatal("list_queue returned no synthetic tasks")
+		}
+
+		checkinsResult, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "list_checkins"})
+		if err != nil {
+			t.Fatalf("list_checkins: %v", err)
+		}
+		checkins := decodeToolOutput[mcpserver.ListCheckinsOutput](t, checkinsResult)
+		modes := make(map[string]bool)
+		sawDisambiguation := false
+		for _, item := range checkins.Checkins {
+			if item.CheckinID == checkinIDs[0].String() || item.CheckinID == checkinIDs[1].String() {
+				modes[item.Mode] = true
+			}
+			if item.CheckinID == checkinIDs[2].String() && item.State == "needs_disambiguation" {
+				sawDisambiguation = true
+			}
+		}
+		if !modes["in_office"] || !modes["online_waiting"] || !sawDisambiguation {
+			t.Fatalf("assistant client did not see both modes and disambiguation state: modes=%+v disambiguation=%v", modes, sawDisambiguation)
+		}
+	}
+
+	transitionResult, err := clients[0].CallTool(ctx, &mcp.CallToolParams{
+		Name:      "update_checkin_state",
+		Arguments: map[string]any{"checkin_id": checkinIDs[0].String(), "state": "in_session"},
+	})
+	if err != nil {
+		t.Fatalf("update_checkin_state: %v", err)
+	}
+	transition := decodeToolOutput[mcpserver.UpdateCheckinStateOutput](t, transitionResult)
+	if transition.Mode != "in_office" || transition.State != "in_session" {
+		t.Fatalf("unexpected check-in transition: %+v", transition)
+	}
+
+	confirmedResult, err := clients[1].CallTool(ctx, &mcp.CallToolParams{Name: "list_checkins"})
+	if err != nil {
+		t.Fatalf("second assistant list_checkins: %v", err)
+	}
+	confirmed := decodeToolOutput[mcpserver.ListCheckinsOutput](t, confirmedResult)
+	var confirmedState string
+	for _, item := range confirmed.Checkins {
+		if item.CheckinID == checkinIDs[0].String() {
+			confirmedState = item.State
+		}
+	}
+	if confirmedState != "in_session" {
+		t.Fatalf("second assistant saw check-in state %q, want in_session", confirmedState)
+	}
 }
 
 func decodeToolOutput[T any](t *testing.T, res *mcp.CallToolResult) T {

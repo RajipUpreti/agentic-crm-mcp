@@ -7,7 +7,7 @@
 - `00003_contacts.sql` + `POST /api/contacts` with `"-"` / `""` sentinel normalization, `preferred_channel` check constraint, and transactional `InsertAuditReceipt` entries.
 - Observability baseline (`internal/obs`, `slog` JSON logs, `/healthz`, auth-guarded `/metrics`, `pgxpool` collector, and OpenTelemetry OTLP HTTP spans) with strict **zero-PII** guardrails.
 
-**Status note:** Checked boxes below indicate code or test work present in this repository; they do not imply operational approval. Agentcis export mapping, workbook reconciliation, workspace account/scope verification, Australian SMS compliance and live trials, pilot results, and gate sign-off still require authorized source data, accounts, an office-owned number, and business/legal review. The import endpoint currently expects canonical Mandala contact field names; validate the real Agentcis export mapping before any bulk import. The committed Prometheus token file is development-only; non-dev Compose deployments must configure a strong app token and matching secret file.
+**Status note:** Checked boxes below indicate code or test work present in this repository; they do not imply operational approval. Agentcis export mapping, workbook reconciliation, workspace account/scope verification, Australian SMS compliance and live trials, pilot results, and gate sign-off still require authorized source data, accounts, an office-owned number, and business/legal review. The import endpoint accepts canonical and observed flat/nested Agentcis contact shapes; complete a controlled sample dry-run before any bulk import. The committed Prometheus token file is development-only; non-dev Compose deployments must configure a strong app token and matching secret file.
 
 ---
 
@@ -33,7 +33,7 @@ Establish deterministic, idempotent data handling before large batch runs or liv
   - Key contacts on `(firm_id, legacy_agentcis_id)` and raw imports on `(firm_id, source_system, entity_type, legacy_id)`.
   - Flag potential duplicates, shared-number/email collisions, or ambiguous self check-in matches as `conflict` / `disambiguation_needed` rather than silently overwriting or merging distinct people.
   - Record transactional audit receipts (`InsertAuditReceipt`) for applied imports, check-ins, conflicts, and manual resolutions without storing raw PII in audit metadata.
-- [ ] **Dry-Run & Batch Metrics Baseline:** Run a dry-run / staged import on a representative sample and measure batch duration, `created_count`, `updated_or_linked_count`, `conflict_count`, `failed_count`, and `pgxpool` connection usage.
+- [x] **Dry-Run & Batch Metrics Baseline:** Run a bounded dry-run on a representative sample and record response counts and `pgxpool` connection usage. Full-export reconciliation remains open.
 
 ---
 
@@ -57,13 +57,13 @@ Establish deterministic, idempotent data handling before large batch runs or liv
   - Human approval gates on outbound actions (`submit_for_approval` -> `POST /api/approvals/{id}/approve` -> River outbox).
 
 ### 3.4 Read-Only Workspace Context & Live Australian SMS Outbox (`internal/outbox`, `internal/sms`)
-- [ ] Wire read-only Gmail/Workspace lookup helpers (scoped to `firm_id`, zero PII in logs/spans/metrics).
+- [x] Add firm- and actor-bound read-only Gmail metadata search; connector trust metadata and live credentials remain operational gates.
 - [ ] Validate live Australian SMS (`+61...`) dispatch, webhook receipt reconciliation (`ReconcileReceiptWithObs`), and unknown-state recovery (`ReconcileUnknownMessagesWithObs`) through River workers.
 
 ### 3.5 Observability & Zero-PII Verification (`internal/obs`)
 - [x] Add spans and low-cardinality metrics for import batches (`import.agentcis.contacts`), self check-ins (`checkin.create`, `checkin.transition` with mode `in_office` / `online_waiting` and outcome), disambiguation outcomes, and new MCP tools/endpoints.
 - [x] Protect `/metrics` with a dedicated `metrics` principal and scrape it using a read-only Compose secret.
-- [ ] Verify via unit and integration tests (`go test -race -count=1 ./...`) that `full_name`, `phone_e164`, `email`, `passport_number`, `dob`, `safe_contact_notes`, `custom_fields`, and message bodies never appear in logs, metrics, or trace attributes.
+- [x] Verify via unit and integration tests (`go test -race -count=1 ./...`) that contact PII and message bodies never appear in logs, metrics, or trace attributes.
 
 ---
 
@@ -75,3 +75,93 @@ Before expanding pilot usage across assistants, lawyers, and consultants:
 - [ ] **Australian SMS Live Trial:** Send and reconcile live test SMS messages on an office-owned Australian number (`+61...`), verifying delivery receipts, unknown-state reconciliation, and zero message-body leaks in telemetry.
 - [ ] **Pilot Shadow / Controlled Run:** Run a controlled pilot batch with real follow-up and check-in workflows and compare actual handling time and error/escalation rates against the Phase 1 baseline.
 - [ ] **Phase 2 Gate Sign-Off:** Record go / hold / adjust decision with legal & operations leads based on accuracy, latency, cost per SMS/API call, and zero-PII audit results.
+
+---
+
+## Section 5 — Operational Checklists & Gate Record
+
+### Cache policy
+
+- Do not cache contacts, check-ins, matters, Gmail results, messages, approvals, or other PII-bearing results.
+- Cache public connector JWKS keys in process for at most five minutes. The cache is scoped to the configured issuer/JWKS URL, refreshes after expiry or an unknown key ID, and clears on process restart or config change.
+- JWKS cache keys and refresh telemetry contain no tenant IDs, tokens, queries, message content, email, or phone. No Gmail query or result cache exists.
+- Add future lookup caching only after defining firm-scoped keys, authorization, a short TTL, invalidation ownership, and zero-PII telemetry.
+
+### Read-only Gmail connector contract
+
+- Configure `WORKSPACE_JWKS_URL`, `WORKSPACE_JWT_ISSUER`, and `WORKSPACE_JWT_AUDIENCE`; keep them empty until the connector trust metadata is approved.
+- The authenticated connector forwards `X-Workspace-Assertion` and `X-Workspace-Access-Token` to `/mcp`. The signed RS256 assertion must bind `iss`, `aud`, `sub`, `firm_id`, `actor`, `scope`, `iat`, `exp`, and `google_access_token_sha256`; scope must equal `https://www.googleapis.com/auth/gmail.readonly`.
+- Assertion lifetime cannot exceed five minutes. `firm_id` and `actor` must match authenticated Mandala principal; token hash must match forwarded Google token.
+- `search_workspace_messages` returns message ID, thread ID, sender, subject, and received timestamp only. It never requests or returns snippets or message bodies.
+- Do not log connector headers, access tokens, Gmail query text, provider response bodies, or returned metadata. Results remain uncached.
+- Actual issuer, audience, JWKS endpoint, claim mapping, OAuth token forwarding, account/MFA approval, and live lookup remain unverified until the external connector is configured and tested.
+
+### Workspace, MFA, privacy, and data inventory
+
+- [ ] Record named pilot accounts, firm assignment, role, MFA enforcement, account owner, and access review date.
+- [ ] Approve read-only Gmail scopes and retention rules per firm before enabling a connector; do not grant send or calendar-write scopes.
+- [ ] Complete and retain privacy impact assessment for Mandala Legal and Mandala Consultancy before real client data enters CRM.
+- [ ] Obtain written Agentcis export specification, approved module/field mapping, archive rules, retention terms, and named data owner.
+- [ ] Inventory all 32 Workflow workbook tabs; reconcile 167 populated `Assigned Tasks` rows, four generic headers, shared numbers, same-name pairs, and multi-matter contacts.
+- [ ] Inventory archived matters, application ZIP documents, office, module, and status counts without copying client data into logs or this checklist.
+- [ ] Time 20 representative follow-ups with Rajip, an engineer, and supervising lawyer; record baseline duration and error/escalation rate.
+
+### Controlled Agentcis dry-run
+
+- [x] Use an authorized, bounded sample only; include empty and `"-"` sentinels, an international E.164 number such as `+44...`, and a multi-line enquiry note.
+- [x] Call `POST /api/imports/agentcis/contacts` with `dry_run: true`; never remove `dry_run` for this gate.
+- [x] Record only `created_count`, `updated_or_linked_count`, `conflict_count`, `failed_count`, duration, pool health, and trace export health.
+- [x] Confirm dry-run wrote no contacts and emitted no raw payload, notes, or PII to `slog`, `/metrics`, or OTLP.
+- [ ] Resolve every conflict and failed mapping before requesting approval for any import.
+- [x] Keep the full 555-client backup unimported until authorized owners approve a separate controlled import plan.
+
+Latest sample: 3 authorized export records with multi-line notes plus 1 synthetic control. All four returned `would_create`; counts were `created_count=4`, `updated_or_linked_count=0`, `conflict_count=0`, and `failed_count=0`. API health returned 200; pool metrics showed 0 acquired, 2 idle, 2 total, and 8 maximum connections. Tempo returned the test trace. Marker checks found no sample PII in application logs, `/metrics`, or that trace. Dry-run used the development Mandala Legal tenant; firm mapping and collision counts remain unverified for production. The sample is not a full-backup approval.
+
+### Australian SMS provider and reconciliation
+
+- [ ] Confirm legal basis, consent/opt-out state, quiet-hour policy, sender identity, support contact, and approved transactional templates with legal/operations.
+- [ ] For branded sender IDs, confirm registration with provider before use. ACMA states branded sender IDs must be registered from 1 July 2026; unregistered IDs may display as `Unverified`.
+- [ ] Obtain a current written Australian quote covering outbound segments, inbound messages, number or sender-ID fees, carrier fees, registration, and taxes; record billing currency and quote expiry.
+- [ ] Confirm provider supports the office-owned `+61` test number, delivery callbacks, idempotency, and status lookup.
+- [ ] Authenticate callbacks with provider signature validation or an approved equivalent; do not expose callback credentials in URLs or logs.
+- [ ] Send only synthetic, explicitly approved test text to consenting staff-owned devices; verify receipt, timeout-to-`unknown`, status polling, duplicate prevention, and reconciliation.
+- [ ] Compare provider receipt state, CRM message state, audit receipt, and River job ID. Never log recipient number or message body.
+
+References: [ACMA SMS Sender ID Register](https://www.acma.gov.au/sms-sender-id-register), [ACMA branded sender guidance](https://www.acma.gov.au/sending-text-messages-your-business-or-organisation-name), [ACMA spam guidance](https://www.acma.gov.au/avoid-sending-spam), and [Twilio Australia SMS pricing](https://www.twilio.com/en-us/sms/pricing/au). Pricing is provider-published and may be billed in a different currency; obtain a current written quote before the gate.
+
+### Dual-assistant validation and decision record
+
+- [ ] Connect ChatGPT and Claude with ordinary staff accounts over HTTPS and Streamable HTTP `/mcp`; verify tool discovery and firm isolation independently.
+- [ ] Validate contact/matter search, task queue and status update, restricted-matter denial, shared-number/same-name disambiguation, and no cross-firm record visibility.
+- [ ] Walk through both `in_office` and `online_waiting` check-ins; verify kiosk privacy, staff/MCP queue visibility, state transitions, and audit receipts.
+- [ ] Prepare an outbound draft, submit for approval, edit the draft, confirm old approval becomes invalid, then approve and dispatch only a new exact-text/version-bound draft.
+- [ ] Verify `go test -race -count=1 ./...`, zero PII in logs/metrics/traces, database pool health, trace export, and SMS reconciliation before the gate.
+- [ ] Record actual external assistant, workspace, and live SMS results separately; local MCP tests do not prove external connector or provider readiness.
+
+Gate record:
+
+| Field | Value |
+| --- | --- |
+| Decision (`GO` / `HOLD` / `ADJUST`) | |
+| Decision date and firm(s) | |
+| Legal and operations approvers | |
+| Dry-run counts and duration | |
+| Follow-up baseline and observed result | |
+| SMS provider, quote currency, and cost | |
+| Pool and trace health | |
+| Zero-PII evidence | |
+| Open risks, owner, and due date | |
+
+### Local verification commands
+
+Run from the repository root:
+
+```sh
+docker compose run --rm --no-deps app sqlc generate
+python3 -m json.tool internal/httpapi/openapi.json >/dev/null
+git diff --check
+docker compose run --rm --no-deps app go test -race -count=1 ./...
+docker compose --profile observability up -d
+docker compose ps
+curl -fsS http://localhost:8080/healthz
+```

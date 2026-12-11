@@ -34,6 +34,11 @@ func TestSwaggerEndpoints(t *testing.T) {
 			t.Fatalf("missing path %q in openapi.json", path)
 		}
 	}
+	importPath := doc.Paths["/api/imports/agentcis/contacts"].(map[string]any)
+	importPost := importPath["post"].(map[string]any)
+	if _, ok := importPost["responses"].(map[string]any)["201"]; !ok {
+		t.Fatal("Agentcis import OpenAPI spec missing 201 response")
+	}
 
 	// 2. /docs serves Swagger UI HTML referencing /openapi.json.
 	docsReq := httptest.NewRequest(http.MethodGet, "/docs", nil)

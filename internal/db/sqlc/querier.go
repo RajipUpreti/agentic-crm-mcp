@@ -27,6 +27,7 @@ type Querier interface {
 	GetApprovalByID(ctx context.Context, db DBTX, id uuid.UUID) (Approval, error)
 	GetClientCheckinByID(ctx context.Context, db DBTX, arg GetClientCheckinByIDParams) (ClientCheckin, error)
 	GetContactByID(ctx context.Context, db DBTX, id uuid.UUID) (Contact, error)
+	GetContactByLegacyAgentcisID(ctx context.Context, db DBTX, arg GetContactByLegacyAgentcisIDParams) (uuid.UUID, error)
 	GetFirm(ctx context.Context, db DBTX, id uuid.UUID) (Firm, error)
 	GetMatterByID(ctx context.Context, db DBTX, id uuid.UUID) (Matter, error)
 	GetMessageByID(ctx context.Context, db DBTX, id uuid.UUID) (Message, error)
@@ -49,6 +50,7 @@ type Querier interface {
 	UpdateMessageDraft(ctx context.Context, db DBTX, arg UpdateMessageDraftParams) (Message, error)
 	UpdateTaskAfterCall(ctx context.Context, db DBTX, arg UpdateTaskAfterCallParams) (Task, error)
 	UpdateTaskStatus(ctx context.Context, db DBTX, arg UpdateTaskStatusParams) (Task, error)
+	UpsertAgentcisContact(ctx context.Context, db DBTX, arg UpsertAgentcisContactParams) (UpsertAgentcisContactRow, error)
 	UpsertFirm(ctx context.Context, db DBTX, arg UpsertFirmParams) (Firm, error)
 	UpsertLegacyImportRecord(ctx context.Context, db DBTX, arg UpsertLegacyImportRecordParams) error
 }
