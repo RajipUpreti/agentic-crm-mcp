@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.27.4 AS dev
+FROM golang:1.27.4 AS dev-base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -16,10 +16,16 @@ RUN go install github.com/a-h/templ/cmd/templ@v0.3.1118 \
 
 WORKDIR /app
 
-FROM dev AS builder
-
 COPY go.mod go.sum ./
 RUN go mod download
+
+FROM dev-base AS dev
+
+RUN go install github.com/air-verse/air@v1.67.5
+
+COPY . .
+
+FROM dev-base AS builder
 
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/mandala ./cmd/mandala

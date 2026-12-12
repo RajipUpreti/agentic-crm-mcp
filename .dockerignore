@@ -1,4 +1,7 @@
 .git
 .env
+.env.*
+agentcis-backup/
+deploy/prometheus-token
 tmp
 *.out

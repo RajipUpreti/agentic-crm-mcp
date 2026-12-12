@@ -45,10 +45,26 @@ services:
     ports:
       - "127.0.0.1:${PORT:-8080}:8080"
     volumes:
-      - .:/app
       - gomod:/go/pkg/mod
     working_dir: /app
-    command: ["go", "run", "./cmd/mandala", "serve"]
+    command: ["air", "-c", ".air.toml"]
+    develop:
+      watch:
+        - action: sync
+          path: .
+          target: /app
+          ignore:
+            - .env
+            - .env.*
+            - go.mod
+            - go.sum
+            - tmp/
+            - vendor/
+            - "**/*_test.go"
+        - action: rebuild
+          path: go.mod
+        - action: rebuild
+          path: go.sum
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8080/healthz || exit 1"]
       interval: 1m30s
