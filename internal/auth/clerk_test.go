@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -18,6 +19,20 @@ import (
 	"github.com/google/uuid"
 )
 
+type testClerkIdentityProvisioner struct {
+	firmID uuid.UUID
+	active bool
+	orgID  string
+	userID string
+	err    error
+}
+
+func (p *testClerkIdentityProvisioner) ProvisionClerkIdentity(_ context.Context, clerkOrgID, clerkUserID string) (uuid.UUID, bool, error) {
+	p.orgID = clerkOrgID
+	p.userID = clerkUserID
+	return p.firmID, p.active, p.err
+}
+
 func TestClerkMiddlewareVerifiesAndMapsSessionClaims(t *testing.T) {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -28,10 +43,11 @@ func TestClerkMiddlewareVerifiesAndMapsSessionClaims(t *testing.T) {
 		Type:  "PUBLIC KEY",
 		Bytes: mustMarshalPKIXPublicKey(t, &privateKey.PublicKey),
 	})
+	provisioner := &testClerkIdentityProvisioner{firmID: firmID, active: true}
 	middleware, err := newClerkMiddleware(
 		"sk_test_placeholder",
 		"https://app.example.test",
-		`{"org_example":{"firm_id":"`+firmID.String()+`","roles":{"org:lawyer":{"role":"lawyer","can_view_restricted":true}}}}`,
+		provisioner,
 		clerkhttp.JSONWebKey(string(publicKey)),
 	)
 	if err != nil {
@@ -53,6 +69,9 @@ func TestClerkMiddlewareVerifiesAndMapsSessionClaims(t *testing.T) {
 		if principal.Actor != identity.UserID || principal.FirmID != firmID ||
 			principal.Role != "lawyer" || !principal.CanViewRestricted {
 			t.Errorf("unexpected mapped principal: %+v", principal)
+		}
+		if provisioner.orgID != identity.OrganizationID || provisioner.userID != identity.UserID {
+			t.Errorf("provisioner IDs = (%q, %q), want verified claims", provisioner.orgID, provisioner.userID)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -83,10 +102,11 @@ func TestClerkMiddlewareRejectsInvalidSignatureAndUnmappedRole(t *testing.T) {
 		Type:  "PUBLIC KEY",
 		Bytes: mustMarshalPKIXPublicKey(t, &trustedKey.PublicKey),
 	})
+	provisioner := &testClerkIdentityProvisioner{firmID: uuid.New(), active: true}
 	middleware, err := newClerkMiddleware(
 		"sk_test_placeholder",
 		"https://app.example.test",
-		`{"org_example":{"firm_id":"`+uuid.NewString()+`","roles":{"org:staff":{"role":"staff"}}}}`,
+		provisioner,
 		clerkhttp.JSONWebKey(string(publicKey)),
 	)
 	if err != nil {
@@ -117,7 +137,7 @@ func TestClerkMiddlewareRejectsInvalidSignatureAndUnmappedRole(t *testing.T) {
 	}
 
 	unmappedRole := httptest.NewRequest(http.MethodGet, "/protected", nil)
-	unmappedRole.Header.Set("Authorization", "Bearer "+signedSessionToken(t, trustedKey, "org_example", "org:admin"))
+	unmappedRole.Header.Set("Authorization", "Bearer "+signedSessionToken(t, trustedKey, "org_example", "org:unknown"))
 	unmappedRoleRec := httptest.NewRecorder()
 	handler.ServeHTTP(unmappedRoleRec, unmappedRole)
 	if unmappedRoleRec.Code != http.StatusForbidden {
@@ -133,6 +153,45 @@ func TestClerkMiddlewareRejectsInvalidSignatureAndUnmappedRole(t *testing.T) {
 	}
 }
 
+func TestClerkMiddlewareRejectsExpiredSession(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey := pem.EncodeToMemory(&pem.Block{
+		Type:  "PUBLIC KEY",
+		Bytes: mustMarshalPKIXPublicKey(t, &privateKey.PublicKey),
+	})
+	middleware, err := newClerkMiddleware(
+		"sk_test_placeholder",
+		"https://app.example.test",
+		&testClerkIdentityProvisioner{firmID: uuid.New(), active: true},
+		clerkhttp.JSONWebKey(string(publicKey)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	token := signedSessionTokenWithPartyExpiry(
+		t,
+		privateKey,
+		"org_example",
+		"org:staff",
+		"https://app.example.test",
+		time.Now().Add(-time.Minute),
+	)
+	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired session status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+}
+
 func TestRequireOrgAdminRequiresVerifiedActiveAdminRole(t *testing.T) {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -145,13 +204,17 @@ func TestRequireOrgAdminRequiresVerifiedActiveAdminRole(t *testing.T) {
 	middleware, err := newClerkMiddleware(
 		"sk_test_placeholder",
 		"https://app.example.test",
-		`{"org_example":{"firm_id":"`+uuid.NewString()+`","roles":{"org:admin":{"role":"admin"},"org:member":{"role":"staff"}}}}`,
+		&testClerkIdentityProvisioner{firmID: uuid.New(), active: true},
 		clerkhttp.JSONWebKey(string(publicKey)),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := middleware(RequireOrgAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := middleware(RequireOrgAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := FromContext(r.Context())
+		if !ok || principal.Role != "admin" {
+			t.Errorf("org:admin principal = %+v, want internal admin role", principal)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})))
 
@@ -182,6 +245,14 @@ func signedSessionToken(t *testing.T, key *rsa.PrivateKey, organizationID, organ
 }
 
 func signedSessionTokenWithParty(t *testing.T, key *rsa.PrivateKey, organizationID, organizationRole, authorizedParty string) string {
+	return signedSessionTokenWithPartyExpiry(t, key, organizationID, organizationRole, authorizedParty, time.Now().Add(5*time.Minute))
+}
+
+func signedSessionTokenWithPartyExpiry(t *testing.T, key *rsa.PrivateKey, organizationID, organizationRole, authorizedParty string, expiresAt time.Time) string {
+	return signedSessionTokenWithSubjectExpiry(t, key, "user_example", organizationID, organizationRole, authorizedParty, expiresAt)
+}
+
+func signedSessionTokenWithSubjectExpiry(t *testing.T, key *rsa.PrivateKey, subject, organizationID, organizationRole, authorizedParty string, expiresAt time.Time) string {
 	t.Helper()
 	now := time.Now().Unix()
 	header, err := json.Marshal(map[string]string{"alg": "RS256", "kid": "test-key", "typ": "JWT"})
@@ -190,10 +261,10 @@ func signedSessionTokenWithParty(t *testing.T, key *rsa.PrivateKey, organization
 	}
 	claims, err := json.Marshal(map[string]any{
 		"iss":      "https://example.clerk.accounts.dev",
-		"sub":      "user_example",
+		"sub":      subject,
 		"sid":      "sess_example",
 		"iat":      now,
-		"exp":      now + 300,
+		"exp":      expiresAt.Unix(),
 		"azp":      authorizedParty,
 		"org_id":   organizationID,
 		"org_role": organizationRole,

@@ -149,11 +149,13 @@ type EvidenceLink struct {
 }
 
 type Firm struct {
-	ID        uuid.UUID `json:"id"`
-	Slug      string    `json:"slug"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID         uuid.UUID   `json:"id"`
+	Slug       string      `json:"slug"`
+	Name       string      `json:"name"`
+	CreatedAt  time.Time   `json:"created_at"`
+	UpdatedAt  time.Time   `json:"updated_at"`
+	ClerkOrgID pgtype.Text `json:"clerk_org_id"`
+	DeletedAt  *time.Time  `json:"deleted_at"`
 }
 
 type LegacyImportBatch struct {
@@ -250,4 +252,14 @@ type Task struct {
 	LegacyRefs     []byte      `json:"legacy_refs"`
 	CreatedAt      time.Time   `json:"created_at"`
 	UpdatedAt      time.Time   `json:"updated_at"`
+}
+
+type User struct {
+	ID          uuid.UUID   `json:"id"`
+	ClerkUserID string      `json:"clerk_user_id"`
+	Email       pgtype.Text `json:"email"`
+	FullName    pgtype.Text `json:"full_name"`
+	DeletedAt   *time.Time  `json:"deleted_at"`
+	CreatedAt   time.Time   `json:"created_at"`
+	UpdatedAt   time.Time   `json:"updated_at"`
 }

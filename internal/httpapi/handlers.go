@@ -28,11 +28,12 @@ import (
 type MuxOption func(*muxConfig)
 
 type muxConfig struct {
-	smsQueue string
-	metrics  *obs.Metrics
-	logger   *slog.Logger
-	tracer   trace.Tracer
-	userAuth auth.MiddlewareFunc
+	smsQueue                  string
+	metrics                   *obs.Metrics
+	logger                    *slog.Logger
+	tracer                    trace.Tracer
+	userAuth                  auth.MiddlewareFunc
+	clerkWebhookSigningSecret string
 }
 
 // WithSMSQueue overrides the River queue used when enqueuing outbound SMS jobs.
@@ -46,6 +47,13 @@ func WithSMSQueue(queue string) MuxOption {
 func WithUserAuthMiddleware(middleware auth.MiddlewareFunc) MuxOption {
 	return func(c *muxConfig) {
 		c.userAuth = middleware
+	}
+}
+
+// WithClerkWebhookSigningSecret configures Svix verification for Clerk webhooks.
+func WithClerkWebhookSigningSecret(secret string) MuxOption {
+	return func(c *muxConfig) {
+		c.clerkWebhookSigningSecret = secret
 	}
 }
 
@@ -88,11 +96,13 @@ func NewMux(
 	})
 	mux.Handle("GET /healthz", healthzHandler(pool))
 	mux.Handle("GET /metrics", roleMiddleware(serviceAuth, cfg.metrics.Handler(), "metrics"))
+	mux.Handle("POST /webhooks/clerk", clerkWebhookHandler(pool, cfg.clerkWebhookSigningSecret))
 	if mcpHandler != nil {
 		mux.Handle("/mcp", roleMiddleware(userAuth, mcpHandler, "staff", "lawyer", "admin", "consultant"))
 	}
 
 	mux.Handle("POST /api/approvals/{id}/approve", userAuth(approveHandler(pool, riverClient, cfg.smsQueue, cfg.logger)))
+	// Internal relay only: require a system bearer principal. Do not expose this route to provider callbacks before signature verification exists.
 	mux.Handle("POST /webhooks/sms/receipt", roleMiddleware(serviceAuth, smsReceiptHandler(pool, cfg.metrics, cfg.logger), "system"))
 	mux.Handle("POST /api/sms/reconcile-unknown", roleMiddleware(userAuth, reconcileUnknownHandler(pool, smsSender, cfg.metrics, cfg.logger), "staff", "lawyer", "admin", "consultant"))
 	mux.Handle("POST /api/contacts", roleMiddleware(userAuth, createContactHandler(pool, cfg.logger), "staff", "lawyer", "admin", "consultant"))

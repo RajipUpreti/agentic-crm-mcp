@@ -485,9 +485,17 @@ FROM firms
 WHERE id = $1
 `
 
-func (q *Queries) GetFirm(ctx context.Context, db DBTX, id uuid.UUID) (Firm, error) {
+type GetFirmRow struct {
+	ID        uuid.UUID `json:"id"`
+	Slug      string    `json:"slug"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (q *Queries) GetFirm(ctx context.Context, db DBTX, id uuid.UUID) (GetFirmRow, error) {
 	row := db.QueryRow(ctx, getFirm, id)
-	var i Firm
+	var i GetFirmRow
 	err := row.Scan(
 		&i.ID,
 		&i.Slug,

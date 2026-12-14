@@ -1591,7 +1591,7 @@ const upsertFirm = `-- name: UpsertFirm :one
 INSERT INTO firms (id, slug, name)
 VALUES ($1, $2, $3)
 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
-RETURNING id, slug, name, created_at, updated_at
+RETURNING id, slug, name, created_at, updated_at, clerk_org_id, deleted_at
 `
 
 type UpsertFirmParams struct {
@@ -1609,6 +1609,8 @@ func (q *Queries) UpsertFirm(ctx context.Context, db DBTX, arg UpsertFirmParams)
 		&i.Name,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ClerkOrgID,
+		&i.DeletedAt,
 	)
 	return i, err
 }

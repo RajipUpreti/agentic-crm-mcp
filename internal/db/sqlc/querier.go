@@ -28,7 +28,7 @@ type Querier interface {
 	GetClientCheckinByID(ctx context.Context, db DBTX, arg GetClientCheckinByIDParams) (ClientCheckin, error)
 	GetContactByID(ctx context.Context, db DBTX, id uuid.UUID) (Contact, error)
 	GetContactByLegacyAgentcisID(ctx context.Context, db DBTX, arg GetContactByLegacyAgentcisIDParams) (uuid.UUID, error)
-	GetFirm(ctx context.Context, db DBTX, id uuid.UUID) (Firm, error)
+	GetFirm(ctx context.Context, db DBTX, id uuid.UUID) (GetFirmRow, error)
 	GetMatterByID(ctx context.Context, db DBTX, id uuid.UUID) (Matter, error)
 	GetMessageByID(ctx context.Context, db DBTX, id uuid.UUID) (Message, error)
 	GetMessageByProviderID(ctx context.Context, db DBTX, providerMessageID pgtype.Text) (Message, error)

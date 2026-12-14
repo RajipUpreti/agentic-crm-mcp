@@ -44,7 +44,6 @@ func TestRootGetHandler(t *testing.T) {
 func TestRunServeRequiresClerkSecretBeforeStartingServices(t *testing.T) {
 	t.Setenv("CLERK_SECRET_KEY", "")
 	t.Setenv("ALLOWED_ORIGIN", "https://app.example.test")
-	t.Setenv("CLERK_ORG_FIRM_MAP_JSON", `{"org_example":{"firm_id":"01930000-0000-7000-8000-000000000001","roles":{"org:member":{"role":"staff"}}}}`)
 
 	err := runServe(context.Background(), slog.Default())
 	if err == nil || !strings.Contains(err.Error(), "CLERK_SECRET_KEY must be set") {

@@ -3,7 +3,7 @@
   "info": {
     "title": "Mandala CRM API (Phase 2)",
     "version": "0.1.0",
-    "description": "Mandala CRM HTTP & Streamable MCP API.\n\n### Clerk authentication\nSend a verified Clerk session JWT as `Authorization: Bearer <token>`. Protected user routes require an active Clerk organization. `CLERK_ORG_FIRM_MAP_JSON` maps verified Clerk organization IDs and roles to Mandala firms and application roles. Organization-admin handlers must additionally require the verified active `org:admin` role; the API currently exposes no organization-management routes. The API does not accept user, firm, or role values from request headers or bodies.\n\nConfigure `CLERK_SECRET_KEY`, `CLERK_ORG_FIRM_MAP_JSON`, and exact frontend `ALLOWED_ORIGIN`. Browser clients use the Authorization header; `__session` cookies are not accepted. `/`, `/healthz`, and API documentation remain public. `/metrics` and the SMS receipt callback retain separate service bearer credentials; verify SMS provider signatures before exposing live callbacks.\n\n### Seeded Synthetic UUIDs (`go run ./cmd/mandala seed`)\n- Open Task (`MND-TSK-L001`): `01930000-0003-7000-8000-000000000001`\n- Open Matter (`LEG-2026-001`): `01930000-0002-7000-8000-000000000001`\n- Restricted Matter (`LEG-2026-SEC`): `01930000-0002-7000-8000-000000000002`\n- Shared-Number Contact (`Bina Gurung`): `01930000-0001-7000-8000-000000000002`"
+    "description": "Mandala CRM HTTP & Streamable MCP API.\n\n### Clerk authentication\nSend a verified Clerk session JWT as `Authorization: Bearer <token>`. Protected user routes require an active Clerk organization. The backend provisions organizations and users idempotently from verified claims; no static organization-to-firm map is used. Clerk roles map `org:admin` to `admin`, `org:lawyer` to `lawyer`, `org:member` / `org:staff` to `staff`, `org:consultant` to `consultant`, and `org:kiosk` to `kiosk`. Organization-admin handlers must additionally require the verified active `org:admin` role; the API currently exposes no organization-management routes. The API does not accept user, firm, or role values from request headers or bodies.\n\nConfigure `CLERK_SECRET_KEY`, `DATABASE_URL`, and exact frontend `ALLOWED_ORIGIN`. Configure `CLERK_WEBHOOK_SIGNING_SECRET` to enable Svix-verified Clerk events; the webhook fails closed when unset. Browser clients use the Authorization header; `__session` cookies are not accepted. `/`, `/healthz`, and API documentation remain public. `/metrics` and the SMS receipt relay retain separate service bearer credentials; do not expose the SMS relay directly to providers without signature verification.\n\n### Seeded Synthetic UUIDs (`go run ./cmd/mandala seed`)\n- Open Task (`MND-TSK-L001`): `01930000-0003-7000-8000-000000000001`\n- Open Matter (`LEG-2026-001`): `01930000-0002-7000-8000-000000000001`\n- Restricted Matter (`LEG-2026-SEC`): `01930000-0002-7000-8000-000000000002`\n- Shared-Number Contact (`Bina Gurung`): `01930000-0001-7000-8000-000000000002`"
   },
   "servers": [
     {
@@ -378,6 +378,40 @@
           "401": { "description": "Unauthorized" },
           "403": { "description": "Forbidden (approver role required)" },
           "409": { "description": "Approval not found or no longer pending (e.g. invalidated by draft edit)" }
+        }
+      }
+    },
+    "/webhooks/clerk": {
+      "post": {
+        "tags": ["Clerk"],
+        "summary": "Provision Clerk organization and user events",
+        "description": "Svix signature verification required. Set `CLERK_WEBHOOK_SIGNING_SECRET`; this route does not use Clerk bearer authentication.",
+        "security": [],
+        "parameters": [
+          { "name": "svix-id", "in": "header", "required": true, "schema": { "type": "string" } },
+          { "name": "svix-timestamp", "in": "header", "required": true, "schema": { "type": "string" } },
+          { "name": "svix-signature", "in": "header", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["type", "data"],
+                "properties": {
+                  "type": { "type": "string" },
+                  "data": { "type": "object", "additionalProperties": true }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Event processed or ignored" },
+          "400": { "description": "Invalid webhook payload" },
+          "401": { "description": "Invalid Svix signature" },
+          "503": { "description": "Webhook signing secret unavailable" }
         }
       }
     },

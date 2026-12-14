@@ -32,6 +32,11 @@ func TestCheckins_AuthValidationAndOpenAPI(t *testing.T) {
 			Actor:  "kiosk:reception",
 			Role:   "kiosk",
 		},
+		"admin-token": {
+			FirmID: firmID,
+			Actor:  "admin:organization",
+			Role:   "admin",
+		},
 	})
 
 	mux := NewMux(nil, store, nil, nil, nil, WithObservability(metrics, logger), WithUserAuthMiddleware(auth.TokenMiddleware(store)))
@@ -67,6 +72,26 @@ func TestCheckins_AuthValidationAndOpenAPI(t *testing.T) {
 		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("kiosk %s %s status = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// An org:admin maps to the internal admin role and must reach each check-in handler.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+		want   int
+	}{
+		{http.MethodGet, "/api/checkins", "", http.StatusInternalServerError},
+		{http.MethodPost, "/api/checkins", `{"mode":"invalid","visitor_name":"Admin"}`, http.StatusBadRequest},
+		{http.MethodPost, "/api/checkins/not-a-uuid/state", `{"state":"in_session"}`, http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer admin-token")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("admin %s %s status = %d, want %d", tc.method, tc.path, rec.Code, tc.want)
 		}
 	}
 

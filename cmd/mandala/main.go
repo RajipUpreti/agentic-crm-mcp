@@ -22,6 +22,7 @@ import (
 
 	dbassets "github.com/mandala-crm/mandala/db"
 	"github.com/mandala-crm/mandala/internal/auth"
+	"github.com/mandala-crm/mandala/internal/db"
 	"github.com/mandala-crm/mandala/internal/httpapi"
 	"github.com/mandala-crm/mandala/internal/mcpserver"
 	"github.com/mandala-crm/mandala/internal/obs"
@@ -116,15 +117,11 @@ func runSeed(ctx context.Context, logger *slog.Logger) error {
 }
 
 func runServe(ctx context.Context, logger *slog.Logger) error {
-	allowedOrigin := os.Getenv("ALLOWED_ORIGIN")
-	userAuth, err := auth.NewClerkMiddleware(
-		os.Getenv("CLERK_SECRET_KEY"),
-		allowedOrigin,
-		os.Getenv("CLERK_ORG_FIRM_MAP_JSON"),
-	)
-	if err != nil {
-		return fmt.Errorf("init Clerk auth: %w", err)
+	secretKey := os.Getenv("CLERK_SECRET_KEY")
+	if strings.TrimSpace(secretKey) == "" {
+		return errors.New("CLERK_SECRET_KEY must be set")
 	}
+	allowedOrigin := os.Getenv("ALLOWED_ORIGIN")
 	corsMiddleware, err := httpapi.NewCORSMiddleware(allowedOrigin)
 	if err != nil {
 		return fmt.Errorf("init CORS: %w", err)
@@ -143,6 +140,11 @@ func runServe(ctx context.Context, logger *slog.Logger) error {
 
 	if err := verifyRuntimeRole(ctx, pool); err != nil {
 		return err
+	}
+
+	userAuth, err := auth.NewClerkMiddleware(secretKey, allowedOrigin, db.NewClerkProvisioner(pool))
+	if err != nil {
+		return fmt.Errorf("init Clerk auth: %w", err)
 	}
 
 	tokenStore, err := seed.LoadTokenStoreFromEnv()
@@ -202,6 +204,7 @@ func runServe(ctx context.Context, logger *slog.Logger) error {
 		httpapi.WithObservability(metrics, logger),
 		httpapi.WithTracer(tracer),
 		httpapi.WithUserAuthMiddleware(userAuth),
+		httpapi.WithClerkWebhookSigningSecret(os.Getenv("CLERK_WEBHOOK_SIGNING_SECRET")),
 	)
 
 	srv := &http.Server{

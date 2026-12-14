@@ -2,9 +2,7 @@ package auth
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -22,6 +20,11 @@ type ClerkIdentity struct {
 	SessionID        string
 	OrganizationID   string
 	OrganizationRole string
+}
+
+// ClerkIdentityProvisioner resolves verified Clerk IDs to an active firm.
+type ClerkIdentityProvisioner interface {
+	ProvisionClerkIdentity(ctx context.Context, clerkOrgID, clerkUserID string) (uuid.UUID, bool, error)
 }
 
 // ClerkIdentityFromContext returns the verified Clerk identity from ctx.
@@ -47,28 +50,12 @@ func RequireOrgAdmin(next http.Handler) http.Handler {
 	})
 }
 
-// ClerkRoleMapping maps a verified Clerk organization role to an application role.
-type ClerkRoleMapping struct {
-	Role              string `json:"role"`
-	CanViewRestricted bool   `json:"can_view_restricted"`
+// NewClerkMiddleware builds fail-closed Clerk session middleware with JIT identity provisioning.
+func NewClerkMiddleware(secretKey, allowedOrigin string, provisioner ClerkIdentityProvisioner) (MiddlewareFunc, error) {
+	return newClerkMiddleware(secretKey, allowedOrigin, provisioner)
 }
 
-type clerkOrganizationMapping struct {
-	FirmID string                      `json:"firm_id"`
-	Roles  map[string]ClerkRoleMapping `json:"roles"`
-}
-
-type clerkOrganization struct {
-	firmID uuid.UUID
-	roles  map[string]ClerkRoleMapping
-}
-
-// NewClerkMiddleware builds fail-closed Clerk session middleware.
-func NewClerkMiddleware(secretKey, allowedOrigin, organizationMappingsJSON string) (MiddlewareFunc, error) {
-	return newClerkMiddleware(secretKey, allowedOrigin, organizationMappingsJSON)
-}
-
-func newClerkMiddleware(secretKey, allowedOrigin, organizationMappingsJSON string, options ...clerkhttp.AuthorizationOption) (MiddlewareFunc, error) {
+func newClerkMiddleware(secretKey, allowedOrigin string, provisioner ClerkIdentityProvisioner, options ...clerkhttp.AuthorizationOption) (MiddlewareFunc, error) {
 	secretKey = strings.TrimSpace(secretKey)
 	allowedOrigin = strings.TrimSpace(allowedOrigin)
 	if secretKey == "" {
@@ -77,9 +64,8 @@ func newClerkMiddleware(secretKey, allowedOrigin, organizationMappingsJSON strin
 	if strings.TrimSpace(allowedOrigin) == "" {
 		return nil, errors.New("ALLOWED_ORIGIN must be set")
 	}
-	organizations, err := parseClerkOrganizationMappings(organizationMappingsJSON)
-	if err != nil {
-		return nil, err
+	if provisioner == nil {
+		return nil, errors.New("Clerk identity provisioner must be set")
 	}
 	clerk.SetKey(secretKey)
 
@@ -92,31 +78,47 @@ func newClerkMiddleware(secretKey, allowedOrigin, organizationMappingsJSON strin
 				return
 			}
 
-			organization, ok := organizations[claims.ActiveOrganizationID]
-			if !ok {
-				slog.Warn("Clerk session rejected", "reason", "organization_not_mapped")
+			organizationID := strings.TrimSpace(claims.ActiveOrganizationID)
+			if organizationID == "" {
+				slog.Warn("Clerk session rejected", "reason", "missing_active_organization")
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
-			roleMapping, ok := organization.roles[claims.ActiveOrganizationRole]
+			role, canViewRestricted, ok := mapClerkOrganizationRole(claims.ActiveOrganizationRole)
 			if !ok {
-				slog.Warn("Clerk session rejected", "reason", "organization_role_not_mapped")
+				slog.Warn("Clerk session rejected", "reason", "unsupported_organization_role")
 				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			firmID, active, err := provisioner.ProvisionClerkIdentity(r.Context(), organizationID, claims.Subject)
+			if err != nil {
+				slog.Error("Clerk identity provisioning failed")
+				http.Error(w, "identity provisioning unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if !active {
+				slog.Warn("Clerk session rejected", "reason", "deleted_identity")
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			if firmID == uuid.Nil {
+				slog.Error("Clerk identity provisioning returned an invalid firm")
+				http.Error(w, "identity provisioning unavailable", http.StatusServiceUnavailable)
 				return
 			}
 
 			identity := ClerkIdentity{
 				UserID:           claims.Subject,
 				SessionID:        claims.SessionID,
-				OrganizationID:   claims.ActiveOrganizationID,
+				OrganizationID:   organizationID,
 				OrganizationRole: claims.ActiveOrganizationRole,
 			}
 			ctx := context.WithValue(r.Context(), clerkIdentityKey{}, identity)
 			ctx = WithContext(ctx, Principal{
-				FirmID:            organization.firmID,
+				FirmID:            firmID,
 				Actor:             claims.Subject,
-				Role:              roleMapping.Role,
-				CanViewRestricted: roleMapping.CanViewRestricted,
+				Role:              role,
+				CanViewRestricted: canViewRestricted,
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -135,54 +137,19 @@ func newClerkMiddleware(secretKey, allowedOrigin, organizationMappingsJSON strin
 	}, nil
 }
 
-func parseClerkOrganizationMappings(raw string) (map[string]clerkOrganization, error) {
-	if strings.TrimSpace(raw) == "" {
-		return nil, errors.New("CLERK_ORG_FIRM_MAP_JSON must be set")
+func mapClerkOrganizationRole(clerkRole string) (string, bool, bool) {
+	switch clerkRole {
+	case "org:admin":
+		return "admin", false, true
+	case "org:lawyer":
+		return "lawyer", true, true
+	case "org:consultant":
+		return "consultant", false, true
+	case "org:kiosk":
+		return "kiosk", false, true
+	case "org:member", "org:staff":
+		return "staff", false, true
+	default:
+		return "", false, false
 	}
-
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var configured map[string]clerkOrganizationMapping
-	if err := decoder.Decode(&configured); err != nil {
-		return nil, errors.New("CLERK_ORG_FIRM_MAP_JSON must contain valid organization mappings")
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, errors.New("CLERK_ORG_FIRM_MAP_JSON must contain one JSON object")
-	}
-	if len(configured) == 0 {
-		return nil, errors.New("CLERK_ORG_FIRM_MAP_JSON must contain at least one organization mapping")
-	}
-
-	organizations := make(map[string]clerkOrganization, len(configured))
-	for organizationID, mapping := range configured {
-		if !strings.HasPrefix(organizationID, "org_") || strings.TrimSpace(organizationID) != organizationID {
-			return nil, errors.New("CLERK_ORG_FIRM_MAP_JSON contains an invalid organization ID")
-		}
-		firmID, err := uuid.Parse(mapping.FirmID)
-		if err != nil || firmID == uuid.Nil {
-			return nil, errors.New("CLERK_ORG_FIRM_MAP_JSON contains an invalid firm_id")
-		}
-		if len(mapping.Roles) == 0 {
-			return nil, errors.New("CLERK_ORG_FIRM_MAP_JSON organizations must define roles")
-		}
-
-		roles := make(map[string]ClerkRoleMapping, len(mapping.Roles))
-		for organizationRole, roleMapping := range mapping.Roles {
-			if strings.TrimSpace(organizationRole) == "" || strings.TrimSpace(organizationRole) != organizationRole {
-				return nil, errors.New("CLERK_ORG_FIRM_MAP_JSON contains an invalid organization role")
-			}
-			switch roleMapping.Role {
-			case "staff", "lawyer", "admin", "consultant", "kiosk":
-			default:
-				return nil, errors.New("CLERK_ORG_FIRM_MAP_JSON contains an unsupported application role")
-			}
-			if roleMapping.CanViewRestricted && roleMapping.Role != "lawyer" && roleMapping.Role != "admin" {
-				return nil, errors.New("only lawyer and admin roles may view restricted matters")
-			}
-			roles[organizationRole] = roleMapping
-		}
-		organizations[organizationID] = clerkOrganization{firmID: firmID, roles: roles}
-	}
-	return organizations, nil
 }

@@ -33,7 +33,7 @@ func TestSwaggerEndpoints(t *testing.T) {
 	if doc.OpenAPI != "3.0.3" {
 		t.Fatalf("openapi version = %q, want 3.0.3", doc.OpenAPI)
 	}
-	for _, path := range []string{"/", "/mcp", "/api/contacts", "/api/imports/agentcis/contacts", "/api/approvals/{id}/approve", "/webhooks/sms/receipt", "/api/sms/reconcile-unknown"} {
+	for _, path := range []string{"/", "/mcp", "/api/contacts", "/api/imports/agentcis/contacts", "/api/approvals/{id}/approve", "/webhooks/clerk", "/webhooks/sms/receipt", "/api/sms/reconcile-unknown"} {
 		if _, ok := doc.Paths[path]; !ok {
 			t.Fatalf("missing path %q in openapi.json", path)
 		}
